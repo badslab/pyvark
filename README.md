@@ -19,13 +19,16 @@ The package is called `pyvark` on PyPI and is imported as `vark`.
 | pyvark | anthive REST API |
 | --- | --- |
 | 0.12.x | 2.46 and newer; the artefact store and collection listing need 2.47.0+, `search` and `stats` 2.48.0+ |
+| 0.13.x | 2.46 and newer; as 0.12.x, plus the dataset journal (`journal_*`, `declare_use`), which needs 2.49.0+ |
 
 `AnthiveClient.API_TARGET` names the API version a release was checked
 against (0.12.1: 2.47.0, 0.12.2: 2.48.0). On an older server the methods it does not
 have raise a clear error: artefact and collection calls on a 2.46
 server raise `ServerTooOldError` ("needs anthive REST API 2.47.0+")
 instead of a bare 404, and `search` and `stats` on a server before
-2.48 raise it with "needs anthive REST API 2.48.0+".
+2.48 raise it with "needs anthive REST API 2.48.0+". The journal
+methods on a server before 2.49 raise it with "needs anthive REST API
+2.49.0+".
 `get_version()["compatible_pyvark"]` tells you
 the oldest pyvark a server works with.
 
@@ -218,6 +221,12 @@ discovery automatically (no filesystem in the browser).
   one group as a DataFrame. `stats()` returns the front-page numbers
   for you (datasets, cells, genes, gene sets, papers, artefacts you may
   see). See [Search](#search).
+* Dataset journal (API 2.49.0): notes, reports and usage events on a
+  dataset, collection, gene set, facet or artefact, plus download
+  counts: `journal_status`, `journal_list`, `journal_add`,
+  `journal_get`, `journal_reply`, `journal_edit`, `journal_set_status`,
+  `journal_hide`, `journal_history`, `journal_open_issues`,
+  `journal_downloads`, `declare_use`. See [Dataset journal](#dataset-journal).
 * `get_donor_groups`: datasets that share a donor pool (do not count
   them as independent donors).
 * `get_plot(db_id, geom, ...)`: every server-side geom: `scatter`,
@@ -528,6 +537,60 @@ file), `ArtefactDeletedError` (a deleted version, with `tombstone`;
 version is not an error: it downloads normally, its version payload has
 `purge` (`{purged, purged_by, purge_reason}`), and the download emits
 `ArtefactPurgedWarning`.
+
+## Dataset journal
+
+The journal (anthive REST API 2.49.0+) keeps what people learn about a
+dataset next to it: comments, questions, findings, links, and reports
+of data errors, annotation concerns and data requests that move from
+`open` to `acknowledged`, `fixed` or `declined`. The site adds events
+of its own (new versions, deposits, artefacts made from the dataset)
+and counts downloads. Notes also work on collections, gene sets, facets
+and artefacts. Reading and writing notes needs a sign-in; download
+counts do not.
+
+```python
+from vark import AnthiveClient, JournalOffError
+
+c = AnthiveClient("https://my.anthive/api")
+c.journal_status()      # enabled, notes, categories, your rights (may_triage)
+
+# A dataset's journal, newest first; every page, or as a DataFrame.
+page = c.journal_list("AL1/CBL", category="data-error", status="open")
+everything = c.journal_list("AL1/CBL", all_pages=True)
+frame = c.journal_list("AL1/CBL", kind="note", format="dataframe")
+c.journal_list(target_type="geneset", target_id="Brown/Lysosome")
+
+# Write a report, reply, edit your own note, read its history.
+entry = c.journal_add("AL1/CBL", "data-error", "Sex of donors D3 and D4 is swapped.",
+                      refs={"column": "sex"},
+                      links=[{"url": "https://eln.example/exp/1", "type": "eln"}])
+c.journal_reply(entry["id"], "Confirmed in the sample sheet.", category="finding")
+c.journal_edit(entry["id"], "Sex of donors D3 and D4 is swapped (sample sheet v2).")
+c.journal_history(entry["id"])
+
+# Admins, curators and the dataset's owner close reports. A fixed data
+# error needs the changelog line and the new dataset version.
+c.journal_set_status(entry["id"], "fixed", changelog_ref="1.3.0: sex of D3/D4",
+                     fixed_in_version="1.3.0")
+c.journal_open_issues(category="data-error")   # open reports across the site
+c.journal_hide(entry["id"], reason="duplicate")  # admins; nothing is deleted
+
+# Say that you used a dataset in an analysis (recorded with tool="pyvark").
+c.declare_use("AL1/CBL", note="TREM2 per donor",
+              links=[{"url": "https://eln.example/exp/9", "type": "eln"}])
+c.journal_downloads("AL1/CBL")   # n_downloads, n_people, n_anonymous
+```
+
+Refusals raise the `JournalError` family, chosen by the status word of
+the answer: `JournalOffError` (the site switched the journal off),
+`JournalNotesOffError` (a subclass of it: the site has no login, so
+there are no notes), `JournalSignInRequiredError`,
+`JournalForbiddenError`, `JournalNotFoundError` (also for a target you
+may not see) and `JournalRateLimitedError` (with `retry_after`). Other
+words, such as `bad_links`, `body_too_long` or `changelog_required`,
+are in `error.status`. Note text and links are written by site users;
+show them as user text.
 
 ## Donor-level facet tests
 

@@ -34,7 +34,7 @@ DEPOSIT_METHODS = ('list_deposits', 'get_deposit', 'get_deposit_report',
 
 
 def test_version_and_target():
-    assert vark.__version__ == '0.12.2'
+    assert vark.__version__ == '0.13.0'
     assert AnthiveClient.API_TARGET == '2.48.0'
 
 

@@ -3,6 +3,63 @@
 Versioned record of the Python client. The targeted REST API version is
 recorded in `vark.AnthiveClient.API_TARGET`.
 
+## 0.13.0 (unreleased)
+
+Adds the dataset journal of anthive REST API 2.49.0 (unreleased).
+`API_TARGET` stays "2.48.0" until 2.49 is released. The journal is the
+first place pyvark writes besides paper uploads; artefact purges and dataset
+deposits stay with the Go CLI.
+
+### Added
+
+- `journal_status()` for `GET /journal/status`: switched on, notes
+  possible, categories, statuses, link types and the caller's rights.
+- `journal_list(db_id=None, *, target_type=None, target_id=None,
+  category=None, status=None, kind=None, before_id=None, limit=None,
+  all_pages=False, format='json')`: `GET /databases/{db_id}/journal`
+  for a dataset, `GET /journal` for any other target. `category` and
+  `status` take one name or a list (sent as a comma list);
+  `all_pages=True` follows `next_before_id`; `format='dataframe'` gives
+  one row per top-level entry.
+- `journal_add(db_id, category, body=None, *, links=None, refs=None,
+  target_type=None, target_id=None)`: `POST /databases/{db_id}/journal`
+  or `POST /journal`.
+- `journal_get(entry_id)`, `journal_reply(entry_id, body=None,
+  category='comment', ...)`, `journal_edit(entry_id, body=None, *,
+  links=None, refs=None)` (PATCH, only the given fields are sent),
+  `journal_set_status(entry_id, status, note=None, *,
+  changelog_ref=None, fixed_in_version=None)`, `journal_hide(entry_id,
+  hidden=True, reason=None)` and `journal_history(entry_id)` for the
+  `/journal/entries/{id}` routes.
+- `journal_open_issues(category=None, target_type=None, limit=None,
+  format='json')` for `GET /journal/open`.
+- `journal_downloads(db_id=None, *, target_type=None, target_id=None,
+  limit=None)` for `GET /databases/{db_id}/journal/downloads` and
+  `GET /journal/downloads`.
+- `declare_use(db_id, note=None, links=None)` for `POST
+  /databases/{db_id}/journal/use`, sent with `tool="pyvark"`
+  (`AnthiveClient.JOURNAL_TOOL`).
+- `AnthiveClient.JOURNAL_NOTE_CATEGORIES` and `JOURNAL_STATUSES`.
+- Exceptions, chosen by the status word of the answer:
+  `JournalError` (base, with `status` and `retry_after`),
+  `JournalOffError` (404 `journal_off`), `JournalNotesOffError` (404
+  `journal_notes_off`, a subclass of `JournalOffError`),
+  `JournalSignInRequiredError` (401), `JournalForbiddenError` (403),
+  `JournalNotFoundError` (404 `not_found`), `JournalRateLimitedError`
+  (429 `too_many_writes`). A 404 or 405 without a status word raises
+  `ServerTooOldError` with `required_version` "2.49.0" when the
+  server's `/version` is older than 2.49.0 (a 2.48 server sends
+  `/databases/X/journal` to its dataset route, which answers a plain
+  404).
+
+### Tests
+
+- Offline: `tests/test_journal_offline.py` (mocked HTTP): routes,
+  methods, query parameters and bodies of every method, `None` fields
+  left out, paging and its loop guard, DataFrame output, target
+  validation, every status word mapped to its exception, `Retry-After`,
+  422 validation errors, and the too-old detection on a 2.48 server.
+
 ## 0.12.2 (2026-10-27)
 
 Released with anthive REST API 2.48.0. `API_TARGET` is now "2.48.0".
