@@ -358,6 +358,13 @@ class ServerWarmingUpWarning(UserWarning):
     server that answers 503 ``warming_up``."""
 
 
+class QueryTruncatedWarning(UserWarning):
+    """Emitted by :meth:`vark.AnthiveClient.execute_sql` when the server
+    answers ``truncated: true`` (REST API 2.49.0+): more rows existed
+    than ``limit`` (or than 2,000,000 cells, rows times columns), so the
+    result is incomplete."""
+
+
 class PaperUploadError(AnthiveAPIError):
     """Base class for every refused paper upload (and for the 403 on the
     upload requirements)."""
@@ -514,6 +521,43 @@ def raise_for_artefact_status(response: requests.Response) -> None:
                       status_code=response.status_code, body=body,
                       response=response,
                       retry_after=_retry_after(response, body))
+
+
+def raise_for_query_status(response: requests.Response) -> None:
+    """Raise :class:`AnthiveAPIError` for a non-2xx answer of a user SQL
+    route (``/query/sql``, ``/analytics/query``; REST API 2.49.0+).
+
+    The message carries the server's ``detail`` (``Query refused: ...``
+    names the table or function that is not allowed, ``Query error:
+    ...`` is an error while running). A 429 (the caller already has 2
+    queries running, or every slot is taken) and a 408 (the 120 s time
+    limit) get a message that says what to do. The exception has a
+    ``retry_after`` attribute (seconds from ``Retry-After``, else
+    ``None``).
+    """
+    if response.ok:
+        return
+    body = _decode_body(response)
+    retry_after = _retry_after(response, body)
+    status = response.status_code
+    if status == 429:
+        wait = f"{retry_after:g} s" if retry_after is not None else "a few seconds"
+        message = (f"429 the server is busy with other queries (at most 2 "
+                   f"per caller run at once); retry after {wait} "
+                   f"(url: {response.url})")
+        detail = body.get('detail') or body.get('message')
+        if detail:
+            message += f": {detail}"
+    elif status == 408:
+        message = (f"408 the query hit the server's time limit and was "
+                   f"stopped; filter or aggregate more on the server "
+                   f"(url: {response.url})")
+    else:
+        message = _message_from(body, response)
+    error = AnthiveAPIError(message, status_code=status, body=body,
+                            response=response)
+    error.retry_after = retry_after  # type: ignore[attr-defined]
+    raise error
 
 
 _JOURNAL_ERRORS_BY_WORD = {

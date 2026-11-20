@@ -52,8 +52,38 @@ deposits stay with the Go CLI.
   `/databases/X/journal` to its dataset route, which answers a plain
   404).
 
+### User SQL (REST API 2.49.0)
+
+The server now runs `/query/sql` and `/analytics/query` through one
+executor with an allowlist: one SELECT on the dataset's published
+tables and views and its CTEs, plus `range`, `generate_series`,
+`unnest`, `json_each` and `json_tree`. File paths, URLs, `read_*`,
+`information_schema`, `duckdb_*` catalogs, `DESCRIBE` and `SHOW` are
+refused (400 `Query refused: ...`). Columns are listed by the new view
+`schema_columns` (`table_name, column_name, data_type, column_index`).
+
+- `execute_sql` reads the new `truncated` field. With
+  `format='dataframe'` it is in `df.attrs['truncated']` (with
+  `df.attrs['n_rows']`; `None` on an older server), and when it is
+  true a new `vark.QueryTruncatedWarning` is emitted. The return types
+  are unchanged.
+- `analytics_query` with `format='dataframe'` puts `truncated`,
+  `preview_complete` and `row_count` in `df.attrs`; the docstring
+  explains both flags.
+- Both methods raise `AnthiveAPIError` (still a `requests.HTTPError`)
+  with the server's `detail` in the message instead of a bare
+  `HTTPError`. A 429 (busy: 2 queries per caller, or every slot taken)
+  says to retry after the server's `Retry-After` and sets
+  `retry_after`; a 408 says the query hit the time limit.
+- Docstrings and README describe the rules and point at
+  `schema_columns` for column discovery.
+
 ### Tests
 
+- Offline: `tests/test_query_sql_offline.py` (mocked HTTP): `truncated`
+  in the dict, in `df.attrs` and as a warning, no warning when false,
+  an older server without the field, the `analytics_query` flags, and
+  the 400, 408 and 429 messages and `retry_after`.
 - Offline: `tests/test_journal_offline.py` (mocked HTTP): routes,
   methods, query parameters and bodies of every method, `None` fields
   left out, paging and its loop guard, DataFrame output, target

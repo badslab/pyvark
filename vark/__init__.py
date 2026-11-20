@@ -61,6 +61,7 @@ from .exceptions import (
     PaperUploadDisabledError,
     PaperUploadError,
     PaperUploadForbiddenError,
+    QueryTruncatedWarning,
     ServerTooOldError,
     ServerWarmingUpWarning,
 )
@@ -72,6 +73,7 @@ __version__ = "0.13.0"
 __all__ = [
     "AnthiveClient", "AntClient", "VarkConfigError", "__version__",
     "AnthiveAPIError", "AnthiveWarmingUpError", "ServerWarmingUpWarning",
+    "QueryTruncatedWarning",
     "DatasetDepositError", "DepositNotOwnerError", "DepositQuotaError",
     "DepositHeldError", "DepositStoppedError",
     "ArtefactError", "ArtefactNotFoundError", "ArtefactFileNotFoundError", "ArtefactNotOnThisSiteError",

@@ -48,9 +48,11 @@ from .exceptions import (AnthiveWarmingUpError, ArtefactDownloadError,
                          ArtefactIntegrityError,
                          ArtefactPurgedWarning, DepositHeldError,
                          ServerTooOldError,
-                         DepositStoppedError, ServerWarmingUpWarning,
+                         DepositStoppedError, QueryTruncatedWarning,
+                         ServerWarmingUpWarning,
                          raise_for_artefact_status, raise_for_deposit_status,
-                         raise_for_journal_status, raise_for_upload_status)
+                         raise_for_journal_status, raise_for_query_status,
+                         raise_for_upload_status)
 
 _LOG = logging.getLogger('vark')
 
@@ -1196,24 +1198,99 @@ class AnthiveClient:
 
     # ── Raw SQL ─────────────────────────────────────────────────────────
 
+    #: What user SQL may name (REST API 2.49.0+), shared by
+    #: :meth:`execute_sql` and :meth:`analytics_query`.
+    _USER_SQL_RULES = """\
+        Both SQL routes (``/query/sql`` and ``/analytics/query``) run one
+        read-only ``SELECT`` (or ``WITH ... SELECT``) in a separate worker
+        on the dataset's own files (REST API 2.49.0+). A query may name
+        the tables and views the dataset publishes (``obscat``,
+        ``obsnum``, ``cells``, ``genes``, ``varcat``, ``layer__<layer>``,
+        ``obsm__*``, ``score_sidecar``, ``__cells``, ``__genes``), its own
+        CTEs, and the table functions ``range``, ``generate_series``,
+        ``unnest``, ``json_each`` and ``json_tree``. The server refuses
+        (400, detail ``Query refused: ...`` naming the culprit) file
+        paths and URLs as tables, other table functions (``read_*``,
+        ``glob``, ``duckdb_*()``, ``pragma_*``), ``information_schema``
+        and the other system catalogs, the other internal ``__`` tables,
+        ``DESCRIBE`` / ``SHOW`` / ``SUMMARIZE``, more than one statement
+        and queries over 50,000 characters. To find columns, query the
+        view ``schema_columns`` (``table_name, column_name, data_type,
+        column_index``), for example ``SELECT column_name, data_type
+        FROM schema_columns WHERE table_name = 'obscat'``, or call
+        :meth:`analytics_schema`.
+"""
+
+    def _post_query(self, path: str, payload: Dict[str, Any]) -> Any:
+        """POST to a user SQL route; non-2xx answers raise
+        :class:`AnthiveAPIError` with the server's detail (see
+        :func:`vark.exceptions.raise_for_query_status`)."""
+        response = self._send(
+            'POST', f"{self.base_url}{path}", json=payload,
+            headers=self.headers, timeout=self.timeout, auth=self.auth,
+            verify=self.verify,
+        )
+        raise_for_query_status(response)
+        return response.json()
+
     def execute_sql(self,
                     db_id: str,
                     query: str,
                     limit: Optional[int] = None,
                     format: str = "json",
                     fill_na: bool = True) -> Union[Dict, Any]:
-        """``POST /databases/{db_id}/query/sql``. Raw SQL.
+        """``POST /databases/{db_id}/query/sql``. One read-only SELECT,
+        rows back in the answer.
 
-        For untrusted SQL prefer :meth:`analytics_query` (which is
-        SELECT-only).
+        Same executor and rules as :meth:`analytics_query`; this one
+        returns the rows themselves (at most ``limit``, server default
+        and cap 100,000, applied around the query) instead of a session.
+
+        Args:
+            db_id: Dataset id.
+            query: One ``SELECT`` / ``WITH ... SELECT`` statement.
+            limit: Row cap (must not be negative).
+            format: ``'json'`` (the server's dict) or ``'dataframe'``.
+            fill_na: With ``format='dataframe'``, fill NaN with 0 in
+                columns that look like gene expression.
+
+        Returns:
+            The server's dict ``{query, n_rows, n_columns, columns,
+            dtypes, data, truncated}``, or a DataFrame whose
+            ``df.attrs`` holds ``truncated`` (``None`` on a server older
+            than 2.49.0) and ``n_rows``. When ``truncated`` is true a
+            :class:`vark.QueryTruncatedWarning` is emitted: more rows
+            existed than ``limit`` (or than 2,000,000 cells, rows times
+            columns), so the result is incomplete.
+
+        Raises:
+            AnthiveAPIError: (a ``requests.HTTPError``) 400 ``Query
+                refused: ...`` or ``Query error: ...``; 408 when the
+                query hit the 120 s time limit; 429 when the caller
+                already has 2 queries running or every slot is taken
+                (``retry_after`` holds the server's ``Retry-After``,
+                5 s; wait and send it again).
+
         """
         payload: Dict[str, Any] = {'query': query}
         if limit is not None:
             payload['limit'] = limit
-        result = self._post(f'/databases/{db_id}/query/sql', json=payload)
+        result = self._post_query(f'/databases/{db_id}/query/sql', payload)
+        truncated = result.get('truncated') if isinstance(result, dict) else None
+        if truncated:
+            warnings.warn(
+                f"execute_sql on {db_id}: the result was truncated at "
+                f"{result.get('n_rows')} rows; more rows existed (raise "
+                f"limit, up to 100,000, or aggregate on the server)",
+                QueryTruncatedWarning, stacklevel=2)
         if format == 'dataframe':
-            return _to_dataframe(result, fill_na_genes=fill_na)
+            frame = _to_dataframe(result, fill_na_genes=fill_na)
+            frame.attrs['truncated'] = truncated
+            frame.attrs['n_rows'] = result.get('n_rows', len(frame))
+            return frame
         return result
+
+    execute_sql.__doc__ = (execute_sql.__doc__ or '') + _USER_SQL_RULES
 
     # ── Plot endpoint (per-geom) ────────────────────────────────────────
 
@@ -1556,14 +1633,24 @@ class AnthiveClient:
                         timeout: Optional[int] = None,
                         attach_sessions: Union[str, List[str], None] = None,
                         ) -> Union[Dict, Any]:
-        """``POST /databases/{db_id}/analytics/query``. SELECT-only SQL.
+        """``POST /databases/{db_id}/analytics/query``. One read-only
+        SELECT, result kept server-side.
 
         The full result is saved server-side as Parquet under a
         ``session_id`` (use it with :meth:`analytics_viz`, or as
         ``attach_sessions`` on :meth:`get_plot`). The answer carries
-        ``session_id``, ``columns``, ``row_count`` and a 10-row
-        ``preview``; ``format='dataframe'`` turns the preview into a
-        DataFrame.
+        ``session_id``, ``columns``, ``row_count``, a ``preview`` of the
+        first rows, ``truncated`` and ``preview_complete``;
+        ``format='dataframe'`` turns the preview into a DataFrame (with
+        ``truncated``, ``preview_complete`` and ``row_count`` in
+        ``df.attrs``).
+
+        ``truncated`` (exact since REST API 2.49.0) is true when the
+        query produced more than the server's 500,000-row cap, so the
+        session holds only the first 500,000 rows. ``preview_complete``
+        (2.49.0+) is false when the preview was cut to stay under 2 MB
+        and holds fewer rows than it should; read the full result
+        through the session, or narrow the query.
 
         Args:
             db_id: Dataset id.
@@ -1578,6 +1665,15 @@ class AnthiveClient:
                 or analytics results to attach. A module-score session
                 appears as table ``scores`` with ``(cell_name,
                 module_score)``.
+
+        Raises:
+            AnthiveAPIError: (a ``requests.HTTPError``) 400 ``Query
+                refused: ...`` or ``Query error: ...``; 429 when the
+                caller already has 2 queries running, every slot is
+                taken, or this ``session_id`` still has a query running
+                (``retry_after`` holds the server's ``Retry-After``;
+                wait and send it again).
+
         """
         payload: Dict[str, Any] = {'sql': sql}
         if session_id is not None:
@@ -1588,8 +1684,8 @@ class AnthiveClient:
             payload['attach_sessions'] = ([attach_sessions]
                                           if isinstance(attach_sessions, str)
                                           else list(attach_sessions))
-        result = self._post(
-            f'/databases/{db_id}/analytics/query', json=payload,
+        result = self._post_query(
+            f'/databases/{db_id}/analytics/query', payload,
         )
         if format == 'dataframe':
             try:
@@ -1599,9 +1695,15 @@ class AnthiveClient:
                     "pandas is required for format='dataframe'. "
                     "Install with: pip install pandas"
                 ) from exc
-            return pd.DataFrame(result.get('preview', []),
-                                columns=result.get('columns'))
+            frame = pd.DataFrame(result.get('preview', []),
+                                 columns=result.get('columns'))
+            frame.attrs['truncated'] = result.get('truncated')
+            frame.attrs['preview_complete'] = result.get('preview_complete')
+            frame.attrs['row_count'] = result.get('row_count')
+            return frame
         return result
+
+    analytics_query.__doc__ = (analytics_query.__doc__ or '') + _USER_SQL_RULES
 
     def analytics_viz(self,
                       session_id: str,

@@ -250,6 +250,32 @@ discovery automatically (no filesystem in the browser).
   `get_de_rows`, `get_de_by_gene`: DE data flow (API 2.3+).
 * `analytics_schema`, `analytics_query`, `analytics_viz`:
   SELECT-only SQL sandbox + Parquet-backed visualisation.
+  `analytics_query` answers `truncated` (more than 500,000 rows) and
+  `preview_complete` (false when the preview was cut at 2 MB); with
+  `format='dataframe'` both are in `df.attrs`.
+* `execute_sql(db_id, query, limit=None, format='json')`: one SELECT
+  with the rows in the answer (`POST /databases/{db_id}/query/sql`,
+  at most 100,000 rows). With `format='dataframe'`,
+  `df.attrs['truncated']` says whether more rows existed, and a
+  `vark.QueryTruncatedWarning` is emitted when they did.
+* User SQL rules (API 2.49.0+, both SQL routes): one read-only SELECT on
+  the dataset's own tables and views (`obscat`, `obsnum`, `cells`,
+  `genes`, `varcat`, `layer__<layer>`, `obsm__*`, `score_sidecar`,
+  `__cells`, `__genes`) and its CTEs, plus the table functions `range`,
+  `generate_series`, `unnest`, `json_each` and `json_tree`. File paths,
+  URLs, `read_*`, `information_schema`, `duckdb_*` catalogs, `DESCRIBE`
+  and `SHOW` are refused with a 400 whose detail starts `Query refused:`.
+  To list columns, query the view `schema_columns` (`table_name,
+  column_name, data_type, column_index`):
+
+  ```python
+  client.execute_sql(db_id, "SELECT column_name, data_type FROM schema_columns "
+                            "WHERE table_name = 'obscat'", format='dataframe')
+  ```
+
+  A 429 means the server is busy (at most 2 queries per caller at once);
+  the raised `AnthiveAPIError` has `retry_after` (5 s). A 408 means the
+  query hit the 120 s time limit.
 * `module_score`, `list_module_scores`: on-the-fly and pre-computed
   module scores.
 * `list_genesets`, `get_geneset`, `rescan_genesets`.
