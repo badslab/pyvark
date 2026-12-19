@@ -68,8 +68,8 @@ PAGE_TWO = dict(PAGE_ONE, entries=[ENTRY], next_before_id=None)
 # ── version and exports ─────────────────────────────────────────────────
 
 
-def test_version_bumped_to_0_13_0():
-    assert vark.__version__ == '0.13.0'
+def test_version_bumped_to_0_14_0():
+    assert vark.__version__ == '0.14.0'
 
 
 def test_journal_errors_are_http_errors():

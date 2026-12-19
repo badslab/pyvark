@@ -20,6 +20,7 @@ The package is called `pyvark` on PyPI and is imported as `vark`.
 | --- | --- |
 | 0.12.x | 2.46 and newer; the artefact store and collection listing need 2.47.0+, `search` and `stats` 2.48.0+ |
 | 0.13.x | 2.46 and newer; as 0.12.x, plus the dataset journal (`journal_*`, `declare_use`), which needs 2.49.0+ |
+| 0.14.x | 2.46 and newer; as 0.13.x, plus the dataset status filters (`owner=`, `agreement=`, `visibility=`), which need 2.53.0+ |
 
 `AnthiveClient.API_TARGET` names the API version a release was checked
 against (0.12.1: 2.47.0, 0.12.2: 2.48.0). On an older server the methods it does not
@@ -28,7 +29,9 @@ server raise `ServerTooOldError` ("needs anthive REST API 2.47.0+")
 instead of a bare 404, and `search` and `stats` on a server before
 2.48 raise it with "needs anthive REST API 2.48.0+". The journal
 methods on a server before 2.49 raise it with "needs anthive REST API
-2.49.0+".
+2.49.0+". A server before 2.53 ignores the dataset status filters, so
+`get_databases` and `get_gene_stats_all` raise it ("need anthive REST
+API 2.53.0+") instead of returning unfiltered rows.
 `get_version()["compatible_pyvark"]` tells you
 the oldest pyvark a server works with.
 
@@ -213,6 +216,11 @@ discovery automatically (no filesystem in the browser).
   catalog + per-collection landing-page data (API 2.5+). Rows carry the
   lineage fields `designation`, `reanalysis_of`, `donor_group` and
   `has_donor_uid` on current servers.
+* Dataset status (API 2.53.0): rows of `get_databases` and
+  `get_database_info` carry `visibility`, `agreement`,
+  `agreement_class`, `agreement_ref`, `owner` and `data_use`;
+  `get_databases` and `get_gene_stats_all` take `owner=`, `agreement=`
+  and `visibility=`. See [Dataset status](#dataset-status).
 * Catalogue search (API 2.48.0): `search(q, limit=None, kind=None)`
   is the keyword search of the web front page, grouped by kind
   (`datasets`, `collections`, `genes`, `genesets`, `papers`,
@@ -394,6 +402,56 @@ numbers["n_datasets"], numbers["n_cells"], numbers["n_papers"]
 
 `n_genes` and `n_papers` are `None` on a site without a gene index or
 a library. Donors are not counted.
+
+## Dataset status
+
+Every dataset says who may see it on the site, under which terms the
+site holds it and which lab answers for it (API 2.53.0+):
+
+* `visibility` is `private` (sign-in needed; stored as `access:
+  internal`) or `public`. It is the only part the server enforces.
+* `agreement` names the terms: `open`, `cellxgene`, `synapse`, `vib`,
+  `kuleuven` or `mta` by default; a site can list more.
+  `agreement_class` is `open` or `restricted` (an agreement the site
+  does not list counts as restricted; no agreement gives `None`), and
+  `agreement_ref` is free text such as a Synapse study id or a contract
+  number.
+* `owner` is the lab id, e.g. `de_strooper`.
+
+These are curation fields, not access gates: everyone who may see a
+site sees all its datasets.
+
+```python
+# Filters run on the server: OR within a filter, AND across filters.
+# A list or a comma list both work; 'none' matches a missing value.
+client.get_databases(owner="de_strooper", visibility="public")
+client.get_databases(agreement=["cellxgene", "synapse"], format="dataframe")
+client.get_databases(agreement="none")          # datasets without an agreement
+
+# The same filters on the cross-dataset gene numbers.
+client.get_gene_stats_all("TREM2", agreement="open", visibility="public")
+
+# Collections list the mix of their datasets.
+for row in client.list_collections()["collections"]:
+    print(row["group_id"], row.get("owners"), row.get("agreements"),
+          row.get("visibilities"))
+
+# Admins: counts per value and the curation findings.
+client.stats().get("dataset_status")
+```
+
+A `visibility` other than `private` or `public` raises `ValueError`
+before any request (the server answers 422); it is sent in lower
+case. A server that predates a filter ignores it, so pyvark raises
+`ServerTooOldError` when the answer lacks the filtered field (on
+`get_databases`) or does not echo the filter under `filters` (on
+`get_gene_stats_all`). The rows of
+`get_gene_stats_all` do not carry the status; join them with
+`get_databases` on `db_id`. A dataset deposit without `agreement` or
+`owner` in its sidecar is held (`agreement_unknown`, `owner_unknown`)
+until an admin decides; `get_deposit_vocab()["dataset_status"]` lists
+the known values. pyvark writes no deposit sidecar; `vark datasets
+init` asks for these fields.
 
 ## Paper library
 
@@ -856,6 +914,13 @@ ANTHIVE4_SOURCE=/path/to/anthive4 \
 ANTHIVE_IT_COLLECTION=/path/to/h5adstore/Sankowski2019 \
 uv run --with pytest --with requests --with pandas --no-project \
     python -m pytest tests/test_integration_artefacts.py -v
+
+# Integration, dataset status: read-only GETs against a running
+# 2.53.0+ server (default http://localhost:8080); skipped when it does
+# not answer or predates the dataset status:
+ANTHIVE_STATUS_TEST_URL=http://localhost:8080 \
+uv run --with pytest --with requests --with pandas --no-project \
+    python -m pytest tests/test_integration_dataset_status.py -v
 
 # Live smoke (round-trip):
 ANTHIVE_TEST_URL=https://my.anthive/api \

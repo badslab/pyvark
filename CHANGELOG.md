@@ -3,6 +3,73 @@
 Versioned record of the Python client. The targeted REST API version is
 recorded in `vark.AnthiveClient.API_TARGET`.
 
+## 0.14.0 (unreleased)
+
+Follows the dataset status of anthive REST API 2.53.0 (unreleased; the
+"Unreleased: dataset status" section of anthive's `API_CHANGELOG.md`).
+The status filters need a 2.53.0+ server; everything else still works
+against 2.46 and newer. `API_TARGET` stays "2.48.0" until 2.53.0 is
+released and checked.
+
+### Added
+
+- `get_databases(..., *, owner=None, agreement=None, visibility=None)`:
+  the server-side status filters of `GET /databases`. Each takes one
+  value, a comma list or a list and is sent as a comma list; OR within
+  a filter, AND across filters, `'none'` matches a missing owner or
+  agreement. The rows (and the DataFrame) carry the new fields
+  `visibility`, `agreement`, `agreement_class`, `agreement_ref`,
+  `owner` and `data_use` as the server sends them.
+- `get_gene_stats_all(..., owner=None, agreement=None,
+  visibility=None)`: the same filters on `GET /gene_stats_all`, which
+  echoes them under `filters`.
+- `AnthiveClient.DATASET_VISIBILITIES` (`('private', 'public')`). A
+  `visibility` outside it raises `ValueError` before any request (the
+  server answers 422); it is sent in lower case.
+- A server that predates 2.53.0 ignores unknown query parameters and
+  would answer every dataset. When a status filter is given and the
+  rows lack the filtered field (`get_databases`) or the `filters` echo
+  lacks the filter (`get_gene_stats_all`), pyvark raises `ServerTooOldError`
+  with `required_version` "2.53.0" (and `status_code` 200) instead of
+  returning unfiltered rows.
+- `vark.helpers.find_database` prints a status line (visibility,
+  agreement and its class, owner) when the server sends the fields.
+
+### Documented
+
+- `get_database_info`: the status fields. `get_group` and
+  `list_collections`: `owners`, `agreements`, `visibilities` (sorted
+  distinct values of the collection's visible datasets). `stats`: the
+  admin-only `dataset_status` block (counts by visibility, agreement,
+  agreement class and owner, `findings`, `public_restricted`).
+- `get_deposit_vocab`: the `dataset_status` block (known agreements
+  with their class, owners, forms), the sidecar keys `agreement`,
+  `agreement_ref` and `owner`, the held reasons `agreement_unknown` and
+  `owner_unknown`, the refusal of `access=public` with a restricted
+  agreement, and that an update never changes these keys without an
+  admin. `wait_for_deposit` names the two held reasons. pyvark still
+  writes no deposit sidecar (that is `vark datasets init`), so there is
+  no sidecar check to extend.
+- README: a "Dataset status" section, the 0.14.x row of the supported
+  servers table, and the new integration test.
+- The technology vocabulary value `10x_flex` (10x Fixed RNA Profiling)
+  needs no client change: pyvark keeps no copy of the vocabulary and
+  `get_mus_vocab()` / `get_deposit_vocab()` pass the server's list
+  through.
+
+### Tests
+
+- Offline: `tests/test_dataset_status_offline.py` (mocked HTTP): the
+  filters as comma lists (string, list, comma string, empty values left
+  out), `refresh` kept, the visibility check before any request, the
+  new fields in the list, the DataFrame and the info dict, the
+  too-old detection on both methods, no detection without filters, the
+  collection fields, and the `find_database` status line.
+- Integration: `tests/test_integration_dataset_status.py`, read-only
+  GETs against a running 2.53.0+ server (`ANTHIVE_STATUS_TEST_URL`,
+  default `http://localhost:8080`); skipped when it does not answer or
+  predates the dataset status.
+
 ## 0.13.0 (unreleased)
 
 Adds the dataset journal of anthive REST API 2.49.0 (unreleased).
