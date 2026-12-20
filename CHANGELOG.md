@@ -3,6 +3,43 @@
 Versioned record of the Python client. The targeted REST API version is
 recorded in `vark.AnthiveClient.API_TARGET`.
 
+## 0.15.0 (unreleased)
+
+Follows anthive REST API 2.54.0 (unreleased; the "Unreleased (2.54.0):
+access tier and PI" and "Unreleased: named buckets" sections of anthive's
+`API_CHANGELOG.md`). The new filter needs a 2.54.0+ server; everything
+else still works against 2.46 and newer. `API_TARGET` stays "2.48.0"
+until 2.54.0 is released and checked.
+
+### Added
+
+- `get_databases(..., access_tier=None)` and `get_gene_stats_all(...,
+  access_tier=None)`: the `access_tier` filter (`public`, `internal`,
+  `private`; one value, a comma list or a list, sent in lower case).
+  `AnthiveClient.DATASET_ACCESS_TIERS` lists the values; another value
+  raises `ValueError` before any request (the server answers 422). A
+  server that ignores the filter raises `ServerTooOldError` with
+  `required_version` "2.54.0" (when other status filters are also
+  missing, "2.53.0").
+- `DatasetUnavailable` (503 `unavailable`, attributes `reason` and
+  `retry_after`): a data route of a dataset whose data cannot be read now.
+  It is never retried in a loop.
+- `CopiedDataset` (409 `copied_dataset`, attribute `site`): a write to a
+  dataset copied from another site.
+- `DatasetsSkippedWarning` (a `UserWarning` with `db_ids`): emitted when
+  an answer carries `skipped_unavailable`, at the top level or under
+  `donors`.
+- Both exceptions are raised for every call that goes through the
+  client's HTTP layer, so no per-method change is needed.
+
+### Documented
+
+- `access_tier`, `served_from`, `available`, `unavailable_reason` and
+  `data_location` on dataset rows; `access_tiers` on collections, groups
+  and search hits; `n_unavailable` and the tier counts in `stats`. They
+  pass through as the server sends them, also as DataFrame columns.
+- README section "Access tier and named buckets".
+
 ## 0.14.0 (2026-12-20)
 
 Follows the dataset status of anthive REST API 2.53.0 (unreleased; the

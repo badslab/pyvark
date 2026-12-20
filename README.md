@@ -21,6 +21,7 @@ The package is called `pyvark` on PyPI and is imported as `vark`.
 | 0.12.x | 2.46 and newer; the artefact store and collection listing need 2.47.0+, `search` and `stats` 2.48.0+ |
 | 0.13.x | 2.46 and newer; as 0.12.x, plus the dataset journal (`journal_*`, `declare_use`), which needs 2.49.0+ |
 | 0.14.x | 2.46 and newer; as 0.13.x, plus the dataset status filters (`owner=`, `agreement=`, `visibility=`), which need 2.53.0+ |
+| 0.15.x | 2.46 and newer; as 0.14.x, plus `access_tier=` and the named-bucket fields and errors (`DatasetUnavailable`, `CopiedDataset`), which need 2.54.0+ |
 
 `AnthiveClient.API_TARGET` names the API version a release was checked
 against (0.12.1: 2.47.0, 0.12.2: 2.48.0). On an older server the methods it does not
@@ -221,6 +222,10 @@ discovery automatically (no filesystem in the browser).
   `agreement_class`, `agreement_ref`, `owner` and `data_use`;
   `get_databases` and `get_gene_stats_all` take `owner=`, `agreement=`
   and `visibility=`. See [Dataset status](#dataset-status).
+* Access tier and named buckets (API 2.54.0): `access_tier=` filter,
+  `served_from` / `available` / `unavailable_reason` on dataset rows,
+  `DatasetUnavailable`, `CopiedDataset` and `DatasetsSkippedWarning`.
+  See [Access tier and named buckets](#access-tier-and-named-buckets).
 * Catalogue search (API 2.48.0): `search(q, limit=None, kind=None)`
   is the keyword search of the web front page, grouped by kind
   (`datasets`, `collections`, `genes`, `genesets`, `papers`,
@@ -452,6 +457,55 @@ case. A server that predates a filter ignores it, so pyvark raises
 until an admin decides; `get_deposit_vocab()["dataset_status"]` lists
 the known values. pyvark writes no deposit sidecar; `vark datasets
 init` asks for these fields.
+
+## Access tier and named buckets
+
+Anthive 2.54.0 adds a tier to every dataset and lets a site serve
+datasets copied from another site. Older servers keep working; the new
+fields are simply absent.
+
+```python
+# access_tier is public, internal or private (derived from access and
+# agreement); the PI is the existing `owner` field.
+client.get_databases(access_tier="public")
+client.get_databases(access_tier=["internal", "private"], owner="voet")
+client.get_gene_stats_all("TREM2", access_tier="public")
+client.list_collections()["collections"][0]["access_tiers"]
+```
+
+An `access_tier` other than `public`, `internal` or `private` raises
+`ValueError` before any request (sent in lower case). Against a server
+before 2.54.0 the filter would be ignored, so pyvark raises
+`ServerTooOldError` (`required_version` `2.54.0`). `get_group`,
+`list_collections`, `search` (dataset rows and collection hits) and
+`stats` (admins, plus `n_unavailable`) pass the new fields through, and
+the DataFrame forms keep every column.
+
+Rows of `get_databases` and `get_database_info` can carry
+`served_from` (`{"site": ...}` for a dataset copied from another site,
+absent for your own), `available` (`False` when the data cannot be read
+now), `unavailable_reason` (`missing`, `unreachable` or `forbidden`) and,
+for admins, `data_location`.
+
+Exceptions (both subclass `AnthiveAPIError`, a `requests.HTTPError`):
+
+* `DatasetUnavailable` is a 503 `unavailable` answer from a data route
+  of an unreadable dataset. `.reason` is the reason above and
+  `.retry_after` the server's `Retry-After` (60 s). The client does not
+  retry it, unlike the 503 `warming_up` answer, because the dataset
+  stays unreadable until the server's next catalogue scan. Its
+  `get_database_info` still works.
+* `CopiedDataset` is a 409 `copied_dataset` answer to a write route on a
+  dataset copied from another site; `.site` is the owner site (or
+  `None`). Make the change at the owner.
+
+A cross-dataset answer (`get_gene_stats_all`, facets, donor variability,
+gene detection and similar) leaves unreadable datasets out and lists
+them in `skipped_unavailable`. pyvark then emits a
+`DatasetsSkippedWarning` (a `UserWarning`; `.db_ids` lists them), so a
+result that is complete only for the other datasets is not mistaken for
+a full one. Silence it with `warnings.simplefilter("ignore",
+vark.DatasetsSkippedWarning)`.
 
 ## Paper library
 
