@@ -3,13 +3,12 @@
 Versioned record of the Python client. The targeted REST API version is
 recorded in `vark.AnthiveClient.API_TARGET`.
 
-## 0.15.0 (unreleased)
+## 0.15.0 (2026-12-20)
 
-Follows anthive REST API 2.54.0 (unreleased; the "Unreleased (2.54.0):
-access tier and PI" and "Unreleased: named buckets" sections of anthive's
-`API_CHANGELOG.md`). The new filter needs a 2.54.0+ server; everything
-else still works against 2.46 and newer. `API_TARGET` stays "2.48.0"
-until 2.54.0 is released and checked.
+Follows anthive REST API 2.54.0 (released 2026-12-20; access tier, PI and
+named buckets). The new filter needs a 2.54.0+ server; everything else
+still works against 2.46 and newer. `API_TARGET` stays "2.48.0", the last
+API version the whole client was verified against end to end.
 
 ### Added
 
