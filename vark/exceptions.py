@@ -88,16 +88,20 @@ class DatasetUnavailable(AnthiveAPIError):
             (``''`` when the server did not say).
         retry_after: Seconds from the ``Retry-After`` header (the server
             sends 60), or ``None``.
+        db_id: The dataset id from the answer (``None`` on servers that
+            do not send it).
     """
 
     def __init__(self, message: str, *, reason: str = '',
                  retry_after: Optional[float] = None,
+                 db_id: Optional[str] = None,
                  body: Optional[Dict[str, Any]] = None,
                  response: Optional[requests.Response] = None):
         super().__init__(message, status_code=503, body=body,
                          response=response)
         self.reason = reason
         self.retry_after = retry_after
+        self.db_id = db_id
 
 
 class CopiedDataset(AnthiveAPIError):
@@ -106,16 +110,21 @@ class CopiedDataset(AnthiveAPIError):
     belong to the owner, change them there.
 
     Attributes:
-        site: The owner site named in the message (``None`` when the
-            message does not name one).
+        site: The owner site, from the answer's ``site`` field, else
+            parsed from the message of an older server (``None`` when
+            neither names one).
+        db_id: The dataset id from the answer (``None`` on servers that
+            do not send it).
     """
 
     def __init__(self, message: str, *, site: Optional[str] = None,
+                 db_id: Optional[str] = None,
                  body: Optional[Dict[str, Any]] = None,
                  response: Optional[requests.Response] = None):
         super().__init__(message, status_code=409, body=body,
                          response=response)
         self.site = site
+        self.db_id = db_id
 
 
 class DatasetsSkippedWarning(UserWarning):
@@ -155,11 +164,15 @@ def raise_for_bucket_answer(response: requests.Response) -> None:
         raise DatasetUnavailable(
             message or 'the data of this dataset cannot be read now',
             reason=str(fields.get('unavailable_reason') or ''),
-            retry_after=retry_after, body=body, response=response)
+            retry_after=retry_after, db_id=fields.get('db_id') or None,
+            body=body, response=response)
     if response.status_code == 409 and fields.get('code') == 'copied_dataset':
-        match = re.search(r'copied from site (\S+?)(?:;|$)', message)
+        site = fields.get('site') or None
+        if site is None:
+            match = re.search(r'copied from site (\S+?)(?:;|$)', message)
+            site = match.group(1) if match else None
         raise CopiedDataset(message or 'dataset copied from another site',
-                            site=match.group(1) if match else None,
+                            site=site, db_id=fields.get('db_id') or None,
                             body=body, response=response)
 
 

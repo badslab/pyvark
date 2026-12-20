@@ -294,3 +294,47 @@ def test_no_warning_without_skipped_datasets(http, client, body):
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         client._get('/x')
+
+
+# ── structured db_id and site fields ────────────────────────────────────
+
+
+def test_503_unavailable_reads_db_id_from_the_body(http, client):
+    http.queue(make_response(503, {'detail': {
+        'status': 'unavailable', 'unavailable_reason': 'missing',
+        'message': 'gone', 'db_id': 'L21/ENT'}}))
+    with pytest.raises(DatasetUnavailable) as caught:
+        client.get_layers('L21/ENT')
+    assert caught.value.db_id == 'L21/ENT'
+
+
+def test_503_unavailable_older_server_has_no_db_id(http, client):
+    http.queue(_unavailable())
+    with pytest.raises(DatasetUnavailable) as caught:
+        client.get_layers('L21/ENT')
+    assert caught.value.db_id is None
+
+
+def test_409_site_and_db_id_from_structured_fields(http, client):
+    http.queue(make_response(409, {'detail': {
+        'code': 'copied_dataset', 'db_id': 'V25/SAL', 'site': 'vib',
+        'message': 'V25/SAL: copied from site kuleuven; change it there'}}))
+    with pytest.raises(CopiedDataset) as caught:
+        client._post('/x', json={})
+    assert (caught.value.site, caught.value.db_id) == ('vib', 'V25/SAL')
+
+
+def test_409_null_site_falls_back_to_message(http, client):
+    http.queue(make_response(409, {'detail': {
+        'code': 'copied_dataset', 'db_id': 'V25/SAL', 'site': None,
+        'message': 'V25/SAL: copied from site kuleuven; change it there'}}))
+    with pytest.raises(CopiedDataset) as caught:
+        client._post('/x', json={})
+    assert (caught.value.site, caught.value.db_id) == ('kuleuven', 'V25/SAL')
+
+
+def test_409_older_server_has_no_db_id(http, client):
+    http.queue(_copied())
+    with pytest.raises(CopiedDataset) as caught:
+        client._post('/x', json={})
+    assert caught.value.db_id is None and caught.value.site == 'kuleuven'

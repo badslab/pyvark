@@ -21,11 +21,13 @@ until 2.54.0 is released and checked.
   server that ignores the filter raises `ServerTooOldError` with
   `required_version` "2.54.0" (when other status filters are also
   missing, "2.53.0").
-- `DatasetUnavailable` (503 `unavailable`, attributes `reason` and
-  `retry_after`): a data route of a dataset whose data cannot be read now.
+- `DatasetUnavailable` (503 `unavailable`, attributes `reason`,
+  `retry_after` and `db_id`): a data route of a dataset whose data cannot be read now.
   It is never retried in a loop.
-- `CopiedDataset` (409 `copied_dataset`, attribute `site`): a write to a
-  dataset copied from another site.
+- `CopiedDataset` (409 `copied_dataset`, attributes `site` and `db_id`): a
+  write to a dataset copied from another site. `site` and `db_id` come
+  from the structured answer fields of the newest 2.54.0 server; `site`
+  falls back to the message text for older ones, `db_id` is then `None`.
 - `DatasetsSkippedWarning` (a `UserWarning` with `db_ids`): emitted when
   an answer carries `skipped_unavailable`, at the top level or under
   `donors`.
