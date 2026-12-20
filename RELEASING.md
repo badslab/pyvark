@@ -111,10 +111,12 @@ make bump LEVEL=minor    # when work on the next version starts
 
 1. **Preflight.** It refuses when the working tree is dirty, when the
    branch is not `main`, when `main` differs from `origin/main` after a
-   fetch, when the tag `vX.Y.Z` exists here or on origin, when
-   `pyproject.toml`, `vark/__init__.py`, `vark/client.py` and `uv.lock`
-   disagree on the version, when the `CHANGELOG.md` heading for the version is missing
-   or says `(unreleased)`, or when PyPI already has the version.
+   fetch, when `pyproject.toml`, `vark/__init__.py`, `vark/client.py` and
+   `uv.lock` disagree on the version, when the `CHANGELOG.md` heading for
+   the version is missing or says `(unreleased)`, or when PyPI already has
+   the version. An existing tag `vX.Y.Z` (here, on origin or both) is
+   refused as well, unless the release can be resumed (see "Resuming a
+   tagged release" below).
 2. **Credentials.** A token for TestPyPI and one for PyPI must be present
    (see the one-time setup). Only presence is shown.
 3. **Tests.** `uv run --locked --extra dev python -m pytest -q`. The
@@ -127,7 +129,8 @@ make bump LEVEL=minor    # when work on the next version starts
    TestPyPI into a throwaway environment with Python 3.11, which must print
    `AnthiveClient.API_TARGET`. TestPyPI can lag behind an upload, so the
    install is tried up to 6 times, 30 seconds apart (`VERIFY_TRIES`,
-   `VERIFY_WAIT`).
+   `VERIFY_WAIT`). When TestPyPI already has the version from an earlier
+   attempt, the upload is skipped and only the install is checked.
 6. **Tag, push, PyPI.** It creates the annotated tag `vX.Y.Z`, runs
    `git push origin main vX.Y.Z` (every mirror), uploads the same two
    files to PyPI and installs `pyvark==X.Y.Z` from PyPI the same way.
@@ -142,6 +145,34 @@ would upload, tag and push. A missing token or an `(unreleased)` heading
 does not stop the dry run; it is listed at the end, and the dry run then
 exits with status 1.
 
+### Resuming a tagged release
+
+`make ship` also finishes a version that was tagged but never reached
+PyPI, for instance a tag made and pushed by hand. When the tag `vX.Y.Z`
+exists and PyPI answers 404 for `X.Y.Z`, ship prints that it is resuming
+an already-tagged release and goes on, provided that
+
+- the tag here and the tag on origin, where both exist, name the same
+  commit;
+- that commit is HEAD, or HEAD is a descendant of it and every file
+  changed since the tag (`git diff --name-only vX.Y.Z HEAD`) is release
+  tooling: `scripts/release.sh`, `scripts/next-version.sh`, `Makefile`,
+  `RELEASING.md` or `tests/test_release*.py`. The version files must be
+  unchanged.
+
+It then runs steps 2 to 5 as usual, except that step 4 exports the tagged
+commit with `git archive` and builds there, so the files on PyPI match the
+tag exactly even when HEAD carries newer release tooling. Step 6 creates
+no tag. It runs `git push origin main vX.Y.Z` (or `git push origin main`
+when the tag exists only on origin; pushing a tag a mirror already has
+changes nothing), uploads to PyPI and checks the install.
+
+A tag on a commit that is not HEAD or an ancestor of it, a tag that differs
+between here and origin, any change outside the release tooling since the
+tag, or a version PyPI already has still stops the ship; run
+`make bump` and release the next version. `make ship-dry` reports the
+resume case and what it would push and upload.
+
 ### When a ship stops halfway
 
 - **Before step 5.** Nothing has left the machine. Fix the cause and run
@@ -151,12 +182,13 @@ exits with status 1.
   same version skips the upload and installs the copy already on TestPyPI.
   If the package itself needs a change, `make bump LEVEL=patch` and ship
   the next version.
-- **The push in step 6 fails.** The tag exists here. Fix the remote, run
-  `git push origin main vX.Y.Z`, then `make publish`.
+- **The push in step 6 fails.** The tag exists here. Fix the remote and
+  run `make ship` again; it resumes the tagged release and pushes the tag.
 - **The PyPI upload in step 6 fails** (a wrong token, the network). The
-  tag is pushed. Fix the cause and run `make publish`: it checks that HEAD
-  is at the tag and the tag is on origin, uploads the files still in
-  `dist/` (the ones TestPyPI got) unless PyPI already has the version, and
+  tag is pushed. Fix the cause and run `make ship` again, which resumes
+  the release. `make publish` still works too: it checks that HEAD is at
+  the tag and the tag is on origin, uploads the files still in `dist/`
+  (the ones TestPyPI got) unless PyPI already has the version, and
   installs from PyPI.
 
 ### Why the install check is a script and not `uv run --with`

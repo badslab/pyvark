@@ -19,20 +19,37 @@
 #
 # The order of `ship`, and why:
 #   1. Preflight. Refuse on a dirty tree, a branch other than main, main out
-#      of sync with origin/main, an existing tag vX.Y.Z (local or origin),
-#      version strings that disagree, or a version PyPI already has.
+#      of sync with origin/main, version strings that disagree, or a version
+#      PyPI already has. An existing tag vX.Y.Z (local, on origin or both)
+#      is refused too, unless the release can be resumed (see below).
 #   2. Credentials. A token for TestPyPI and one for PyPI must be present.
 #      Only presence is shown, never a value.
 #   3. Tests.
 #   4. Build. Clean build/, dist/ and *.egg-info, uv build, twine check; the
 #      wheel and the sdist must carry the expected version.
 #   5. Upload to TestPyPI and install from it. A metadata error stops the
-#      release here, before any tag exists.
+#      release here, before any tag exists. When TestPyPI already has the
+#      version (an earlier attempt), only the install is checked.
 #   6. Tag vX.Y.Z, push main and the tag (origin pushes to every mirror),
 #      upload to PyPI and install from it. The tag goes out before the PyPI
 #      upload so that every PyPI release has a tag; if the PyPI upload then
-#      fails, `make publish` finishes it.
+#      fails, `make ship` again resumes the tagged release (or `make
+#      publish` finishes it).
 #   7. Summary.
+#
+# Resuming a tagged but unpublished release. When tag vX.Y.Z already exists
+# and PyPI answers 404 for X.Y.Z, ship resumes that release instead of
+# refusing, provided that
+#   - the local tag and the one on origin (where both exist) name the same
+#     commit,
+#   - that commit is HEAD, or an ancestor of HEAD where every file changed
+#     since the tag (git diff --name-only TAG HEAD) is release tooling
+#     (resume_allowlist below) and the version files are unchanged.
+# A resumed ship runs steps 1 to 5 as usual, but step 4 builds from the
+# tagged commit (git archive into a temporary directory) so that the
+# uploaded files match the tag exactly. Step 6 creates no tag; it pushes
+# main, plus the tag when it exists here, and uploads to PyPI. A tag on any
+# other commit, or other changes since the tag, still means 'make bump'.
 #
 # DRY=1 runs steps 1 to 4 and prints what it would upload, tag and push.
 # In a dry run a missing token or an unreleased CHANGELOG heading is
@@ -63,6 +80,22 @@ dry_run="${DRY:-0}"
 testpypi_simple=https://test.pypi.org/simple/
 pypi_simple=https://pypi.org/simple/
 version_files=(pyproject.toml vark/__init__.py vark/client.py uv.lock)
+
+# Files that may change between an existing tag and HEAD for ship to resume
+# that tag's release (shell glob patterns, matched against git diff paths).
+resume_allowlist=(
+    scripts/release.sh
+    scripts/next-version.sh
+    Makefile
+    RELEASING.md
+    'tests/test_release*.py'
+)
+
+# Set by preflight when an existing tag is being resumed.
+resume=0
+tag_commit=""       # the commit the tag names
+tag_is_local=0      # the tag exists in this clone
+tag_on_origin=0     # the tag exists on origin
 
 # Problems that stop a real ship but only get reported at the end of a dry
 # run (they do not affect the build).
@@ -150,19 +183,7 @@ preflight() {
     fi
     note "main at ${head_sha:0:7}, same as origin/main"
 
-    if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
-        local tag_sha on_origin
-        tag_sha=$(git rev-parse "$tag^{commit}")
-        on_origin=$(git ls-remote --tags origin "refs/tags/$tag" | head -n1)
-        if [ -z "$on_origin" ] && [ "$tag_sha" = "$head_sha" ]; then
-            die "tag $tag already exists locally (on HEAD, not on origin). If it is left over from an unfinished manual release and $version was never uploaded, remove it with 'git tag -d $tag' and run make ship again"
-        fi
-        die "tag $tag already exists; run 'make bump' for the next version"
-    fi
-    if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
-        die "tag $tag exists on origin but not here; fetch the tags and run 'make bump'"
-    fi
-    note "no tag $tag yet"
+    check_existing_tag "$head_sha"
 
     check_versions_agree
     check_changelog
@@ -172,6 +193,91 @@ preflight() {
         200) die "PyPI already has $package_name $version; PyPI never takes a version twice, run 'make bump'" ;;
         *)   die "could not ask PyPI whether $package_name $version exists" ;;
     esac
+}
+
+# The commit tag vX.Y.Z names on origin (the peeled ^{} line for an
+# annotated tag), or nothing when origin has no such tag.
+origin_tag_commit() {
+    git ls-remote --tags origin | awk -v plain="refs/tags/$tag" -v peeled="refs/tags/$tag^{}" '
+        $2 == plain  { plain_sha = $1 }
+        $2 == peeled { peeled_sha = $1 }
+        END { if (peeled_sha != "") print peeled_sha; else if (plain_sha != "") print plain_sha }'
+}
+
+# Is this path release tooling (resume_allowlist)?
+is_release_tooling() {
+    local path="$1" pattern
+    for pattern in "${resume_allowlist[@]}"; do
+        # shellcheck disable=SC2053
+        [[ "$path" == $pattern ]] && return 0
+    done
+    return 1
+}
+
+# No tag vX.Y.Z: a normal ship. A tag that can be resumed (see the header):
+# sets resume=1 and tag_commit. Anything else: refuse.
+check_existing_tag() {
+    local head_sha="$1" local_sha="" origin_sha=""
+    if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+        tag_is_local=1
+        local_sha=$(git rev-parse "$tag^{commit}")
+    fi
+    origin_sha=$(origin_tag_commit)
+    if [ -n "$origin_sha" ]; then tag_on_origin=1; fi
+    if [ "$tag_is_local" = 0 ] && [ "$tag_on_origin" = 0 ]; then
+        note "no tag $tag yet"
+        return 0
+    fi
+
+    # A tag can only be resumed while PyPI lacks the version.
+    case "$(release_status pypi.org)" in
+        404) ;;
+        200)
+            if [ "$tag_is_local" = 1 ]; then
+                die "tag $tag already exists; run 'make bump' for the next version"
+            fi
+            die "tag $tag exists on origin but not here; fetch the tags and run 'make bump'"
+            ;;
+        *) die "tag $tag exists and could not ask PyPI whether $package_name $version exists" ;;
+    esac
+
+    if [ -n "$local_sha" ] && [ -n "$origin_sha" ] && [ "$local_sha" != "$origin_sha" ]; then
+        die "tag $tag names ${local_sha:0:7} here but ${origin_sha:0:7} on origin; sort out the tags by hand, or run 'make bump'"
+    fi
+    tag_commit="${local_sha:-$origin_sha}"
+    local where
+    if [ "$tag_is_local" = 1 ] && [ "$tag_on_origin" = 1 ]; then where="here and on origin"
+    elif [ "$tag_is_local" = 1 ]; then where="here only, not on origin"
+    else where="on origin only, not here"; fi
+
+    if [ "$tag_commit" != "$head_sha" ]; then
+        git cat-file -e "${tag_commit}^{commit}" 2>/dev/null \
+            || die "tag $tag on origin names ${tag_commit:0:7}, which this clone does not have; run 'make bump'"
+        git merge-base --is-ancestor "$tag_commit" "$head_sha" \
+            || die "tag $tag already exists on ${tag_commit:0:7}, which is not an ancestor of HEAD; run 'make bump' for the next version"
+        if ! git diff --quiet "$tag_commit" "$head_sha" -- "${version_files[@]}"; then
+            die "tag $tag already exists on ${tag_commit:0:7} and the version files changed since; run 'make bump' for the next version"
+        fi
+        local changed_path
+        local -a other_changes=()
+        while IFS= read -r changed_path; do
+            is_release_tooling "$changed_path" || other_changes+=("$changed_path")
+        done < <(git diff --name-only "$tag_commit" "$head_sha")
+        if [ "${#other_changes[@]}" -gt 0 ]; then
+            die "tag $tag already exists on ${tag_commit:0:7} and HEAD changes more than release tooling since then (${other_changes[*]}); run 'make bump' for the next version"
+        fi
+    fi
+
+    resume=1
+    say "RESUMING the already-tagged release $tag: the tag exists ($where) and PyPI has no $package_name $version"
+    note "tag $tag names ${tag_commit:0:7}"
+    if [ "$tag_commit" = "$head_sha" ]; then
+        note "HEAD is the tagged commit"
+    else
+        note "HEAD is $(git rev-list --count "$tag_commit..$head_sha") commit(s) past the tag, changing only release tooling:"
+        git diff --name-only "$tag_commit" "$head_sha" | sed 's/^/      /'
+    fi
+    note "the build uses the tagged commit, no new tag is created"
 }
 
 # ---------------------------------------------------------------------------
@@ -274,10 +380,25 @@ run_tests() {
 # ---------------------------------------------------------------------------
 # Step 4
 # ---------------------------------------------------------------------------
+# build [COMMIT]: without COMMIT, builds the working tree. With COMMIT,
+# exports that commit (git archive) into a temporary directory and builds
+# there, so the files match the commit exactly; dist/ still ends up here.
 build() {
+    local source_commit="${1:-}"
     say "step 4: build"
     rm -rf build dist ./*.egg-info
-    uv build --no-sources --quiet || die "uv build failed"
+    if [ -n "$source_commit" ]; then
+        local source_dir
+        source_dir=$(mktemp -d)
+        note "building from $tag (${source_commit:0:7}), exported with git archive"
+        git archive --format=tar "$source_commit" | tar -x -C "$source_dir" \
+            || { rm -rf "$source_dir"; die "could not export ${source_commit:0:7}"; }
+        (cd "$source_dir" && uv build --no-sources --quiet --out-dir "$repo_root/dist") \
+            || { rm -rf "$source_dir"; die "uv build of ${source_commit:0:7} failed"; }
+        rm -rf "$source_dir"
+    else
+        uv build --no-sources --quiet || die "uv build failed"
+    fi
     check_dist
     # shellcheck disable=SC2086
     $twine_command check --strict "$wheel_file" "$sdist_file" || die "twine check failed"
@@ -421,9 +542,20 @@ dry_summary() {
     push_urls=$(git remote get-url --push --all origin | tr '\n' ' ')
     echo
     say "dry run: a real ship would now"
-    note "upload $wheel_file and $sdist_file to TestPyPI and install $package_name==$version from it"
-    note "create the annotated tag $tag on $head_sha"
-    note "git push origin main $tag (push URLs: $push_urls)"
+    if [ "$resume" = 1 ]; then
+        note "RESUME the already-tagged release $tag (on ${tag_commit:0:7}); the files above were built from the tag"
+    fi
+    case "$(release_status test.pypi.org)" in
+        200) note "TestPyPI already has $version: skip the TestPyPI upload and only install $package_name==$version from TestPyPI" ;;
+        *)   note "upload $wheel_file and $sdist_file to TestPyPI and install $package_name==$version from it" ;;
+    esac
+    if [ "$resume" = 1 ]; then
+        note "create no tag ($tag exists)"
+        note "$(push_command) (push URLs: $push_urls)"
+    else
+        note "create the annotated tag $tag on $head_sha"
+        note "git push origin main $tag (push URLs: $push_urls)"
+    fi
     note "upload the same two files to PyPI and install $package_name==$version from it"
     if [ "${#deferred_blockers[@]}" -gt 0 ]; then
         echo
@@ -435,34 +567,69 @@ dry_summary() {
     note "nothing uploaded, tagged or pushed"
 }
 
+# The push of a resumed release: main, plus the tag when it exists here.
+# Pushing a tag the remote already has is a no-op, so the tag also reaches
+# a mirror that missed it.
+push_command() {
+    if [ "$tag_is_local" = 1 ]; then
+        printf 'git push origin main %s' "$tag"
+    else
+        printf 'git push origin main (the tag is on origin only, so it is not pushed from here)'
+    fi
+}
+
 ship() {
     [ "$dry_run" = 1 ] && say "DRY RUN: nothing is uploaded, tagged or pushed"
     preflight
     credentials
     run_tests
-    build
+    if [ "$resume" = 1 ]; then
+        build "$tag_commit"
+    else
+        build
+    fi
     if [ "$dry_run" = 1 ]; then
         dry_summary
         return 0
     fi
 
     say "step 5: TestPyPI"
+    local not_yet="nothing is tagged"
+    if [ "$resume" = 1 ]; then not_yet="nothing went to PyPI"; fi
     if [ "$(release_status test.pypi.org)" = 200 ]; then
-        note "TestPyPI already has $version (an earlier attempt); the upload skips it and the check installs that copy"
+        note "TestPyPI already has $version (an earlier attempt); no upload, only the install check of that copy"
+    else
+        upload testpypi || die "TestPyPI upload failed; $not_yet"
     fi
-    upload testpypi || die "TestPyPI upload failed; nothing is tagged"
-    verify testpypi || die "$package_name $version does not install from TestPyPI; nothing is tagged. TestPyPI keeps the upload, so a fix needs 'make bump'"
+    verify testpypi || die "$package_name $version does not install from TestPyPI; $not_yet. TestPyPI keeps the upload, so a fix needs 'make bump'"
 
-    say "step 6: tag, push, PyPI"
-    git tag -a "$tag" -m "release $version"
-    note "tagged $tag on $(git rev-parse --short HEAD)"
-    git push origin main "$tag" || {
-        echo "push failed: $tag is tagged here but maybe not on every mirror." >&2
-        echo "fix the push (git push origin main $tag), then run 'make publish'" >&2
-        exit 1
-    }
+    if [ "$resume" = 1 ]; then
+        say "step 6: push, PyPI (resuming $tag, no new tag)"
+        note "$tag already names ${tag_commit:0:7}"
+        if [ "$tag_is_local" = 1 ]; then
+            git push origin main "$tag" || {
+                echo "push failed; fix it (git push origin main $tag) and run 'make ship' again" >&2
+                exit 1
+            }
+        else
+            git push origin main || {
+                echo "push failed; fix it (git push origin main) and run 'make ship' again" >&2
+                exit 1
+            }
+        fi
+    else
+        say "step 6: tag, push, PyPI"
+        git tag -a "$tag" -m "release $version"
+        tag_commit=$(git rev-parse HEAD)
+        note "tagged $tag on ${tag_commit:0:7}"
+        git push origin main "$tag" || {
+            echo "push failed: $tag is tagged here but maybe not on every mirror." >&2
+            echo "fix the push (git push origin main $tag), then run 'make ship' again" >&2
+            exit 1
+        }
+    fi
     upload pypi || {
-        echo "PyPI upload failed after $tag was pushed; fix the token or the network and run 'make publish'" >&2
+        echo "PyPI upload failed after $tag was pushed; fix the token or the network and run 'make ship' again (it resumes $tag) or 'make publish'" >&2
         exit 1
     }
     verify pypi || {
@@ -472,7 +639,7 @@ ship() {
 
     echo
     say "shipped $package_name $version"
-    note "tag $tag on $(git rev-parse --short HEAD), pushed to $(git remote get-url --push --all origin | tr '\n' ' ')"
+    note "tag $tag on ${tag_commit:0:7}, pushed to $(git remote get-url --push --all origin | tr '\n' ' ')"
     note "https://pypi.org/project/$package_name/$version/"
     note "next: make bump LEVEL=patch|minor|major when work on the next version starts"
 }

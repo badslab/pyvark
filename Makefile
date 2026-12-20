@@ -72,6 +72,9 @@ ship-dry:
 # checks the install, creates the annotated tag v$(VERSION), runs
 # `git push origin main v$(VERSION)` (every mirror), uploads the same files
 # to PyPI and checks that install. DRY=1 stops after the build.
+# When v$(VERSION) is already tagged (on HEAD, or on an ancestor with only
+# release tooling changed since) and PyPI lacks $(VERSION), it resumes that
+# release: builds from the tag, creates no tag, pushes, uploads to PyPI.
 ship:
 	DRY=$(DRY) scripts/release.sh ship
 
