@@ -2,43 +2,80 @@
 
 The package is published as **`pyvark`** on PyPI; users import it as **`vark`**.
 
+## Short version
+
+```bash
+make ship-dry     # checks, tests and build; uploads nothing
+make ship         # TestPyPI, tag, push to every mirror, PyPI
+```
+
+Before that, the version in `pyproject.toml` must be the one to release,
+its `CHANGELOG.md` heading must carry the release date instead of
+`(unreleased)`, and that commit must be pushed. After a release, `make bump`
+starts the next version.
+
 ## One-time setup
 
-1. **PyPI account** — register at https://pypi.org/account/register/ (and ideally https://test.pypi.org/account/register/ for the staging registry).
+1. **PyPI account.** Register at https://pypi.org/account/register/ and at
+   https://test.pypi.org/account/register/ for the staging registry. The
+   two are separate sites with separate accounts and separate tokens.
 
-2. **2FA** — PyPI now requires it for upload accounts; set it up under your account settings before issuing a token.
+2. **2FA.** PyPI and TestPyPI require it for upload accounts; set it up
+   under the account settings before issuing a token.
 
-3. **API token** — at https://pypi.org/manage/account/token/ create a token. First release: scope **"Entire account"** (no project exists yet to scope to). After the first upload, revoke it and create a new one scoped to project **pyvark** only.
+3. **API tokens.** Create one at https://pypi.org/manage/account/token/
+   and one at https://test.pypi.org/manage/account/token/. A token can be
+   scoped to project **pyvark** only once that project exists on the site;
+   for a first upload the scope has to be "Entire account", which you then
+   replace by a project-scoped token after the upload.
 
-4. **Store the token** in `~/.pypirc`:
+4. **Store the tokens** in `~/.pypirc`:
 
    ```ini
    [pypi]
    username = __token__
-   password = pypi-AgEIcHlwa…   # the full token, including the 'pypi-' prefix
+   password = pypi-AgEIcHlwa...
 
    [testpypi]
    repository = https://test.pypi.org/legacy/
    username = __token__
-   password = pypi-AgENdGVzdC5w…  # a separate TestPyPI token
+   password = pypi-AgENdGVzdC5w...
    ```
 
-   Lock it down: `chmod 600 ~/.pypirc`.
+   Put the full token, including the `pypi-` prefix, on the `password`
+   line and nothing else after it. Lock the file down with
+   `chmod 600 ~/.pypirc`. If `~/.pypirc` has a `[distutils]` section with
+   `index-servers`, both `pypi` and `testpypi` must be in that list,
+   because twine ignores the sections it does not name.
+
+   Instead of `~/.pypirc` you can export `TESTPYPI_TOKEN` and `PYPI_TOKEN`
+   (`UV_PUBLISH_TOKEN` is used for PyPI when `PYPI_TOKEN` is unset).
+   `make ship` hands each one to its own twine call. Do not set
+   `TWINE_PASSWORD` or `TWINE_USERNAME`: twine would use them for both
+   sites, and `make ship` refuses to start while they are set.
+
+5. **Check** with `make check-credentials`. It shows, for each site,
+   where a token was found and whether it starts with `pypi-`, and never
+   prints a token. PyPI offers no way to test an upload token without
+   uploading, so a revoked or mistyped token only shows up at the upload.
 
 ## Git remotes and the KU Leuven GitLab mirror
 
 Codeberg (`git@codeberg.org:mfiers/pyvark.git`) is the main repository.
-`git@gitlab.kuleuven.be:bdslab/anthive/pyvark.git` mirrors it, the same
-way anthive4 is mirrored. In the maintainer checkout `origin` fetches
-from Codeberg and has two push URLs, Codeberg first and GitLab second,
-so a plain `git push` updates both. `push.followTags` is on, so annotated
-release tags go along. A separate `gitlab` remote is there for checks
+`git@gitlab.kuleuven.be:bdslab/anthive/pyvark.git` and
+`git@github.com:badslab/pyvark.git` mirror it, the same way anthive4 is
+mirrored. In the maintainer checkout `origin` fetches from Codeberg and
+has three push URLs (Codeberg, GitLab, GitHub), so a plain `git push`
+updates all of them. `push.followTags` is on, so annotated release tags go
+along. Separate `gitlab` and `github` remotes are there for checks
 (`git ls-remote gitlab`). To set up another clone the same way:
 
 ```bash
 git remote set-url --add --push origin git@codeberg.org:mfiers/pyvark.git
 git remote set-url --add --push origin git@gitlab.kuleuven.be:bdslab/anthive/pyvark.git
+git remote set-url --add --push origin git@github.com:badslab/pyvark.git
 git remote add gitlab git@gitlab.kuleuven.be:bdslab/anthive/pyvark.git
+git remote add github git@github.com:badslab/pyvark.git
 git config push.followTags true
 git remote set-head origin -d   # see the note below
 ```
@@ -56,59 +93,152 @@ so this glob only works without the local `refs/remotes/origin/HEAD`
 symref. `git remote set-head origin -d` removes it; `git fetch` does not
 bring it back.
 
-## Release workflow
+## Release workflow with `make ship`
+
+The targets are thin wrappers around `scripts/release.sh`, whose header
+lists the same steps and every environment variable it reads.
 
 ```bash
-cd /tmp/pyvark   # or wherever your working clone lives
-
-# 1. Make sure main is what you want to publish
 git checkout main && git pull origin main
-git status   # should be clean
+# set the date in the CHANGELOG heading, e.g. "## 0.15.0 (2027-01-12)"
+git commit -m "0.15.0: release" -- CHANGELOG.md && git push
+make ship-dry
+make ship
+make bump LEVEL=minor    # when work on the next version starts
+```
 
-# 2. Bump version in pyproject.toml (and tag in CHANGELOG.md if you keep one)
-#    Edit pyproject.toml's `version = "X.Y.Z"`
-#    Commit: git commit -am "bump version to X.Y.Z"
+`make ship` stops at the first failure. It runs, in this order:
 
-# 3. Tag the release
-git tag -a vX.Y.Z -m "release X.Y.Z"
-git push origin main --tags
+1. **Preflight.** It refuses when the working tree is dirty, when the
+   branch is not `main`, when `main` differs from `origin/main` after a
+   fetch, when the tag `vX.Y.Z` exists here or on origin, when
+   `pyproject.toml`, `vark/__init__.py`, `vark/client.py` and `uv.lock`
+   disagree on the version, when the `CHANGELOG.md` heading for the version is missing
+   or says `(unreleased)`, or when PyPI already has the version.
+2. **Credentials.** A token for TestPyPI and one for PyPI must be present
+   (see the one-time setup). Only presence is shown.
+3. **Tests.** `uv run --locked --extra dev python -m pytest -q`. The
+   integration tests run only when `ANTHIVE_TEST_URL` is set.
+4. **Build.** It removes `build/`, `dist/` and `*.egg-info`, runs
+   `uv build --no-sources`, checks that `dist/` holds exactly the wheel and
+   the sdist of this version with the right `Version`, `Name`,
+   `top_level.txt` and `__version__`, and runs `twine check --strict`.
+5. **TestPyPI.** It uploads both files and installs `pyvark==X.Y.Z` from
+   TestPyPI into a throwaway environment with Python 3.11, which must print
+   `AnthiveClient.API_TARGET`. TestPyPI can lag behind an upload, so the
+   install is tried up to 6 times, 30 seconds apart (`VERIFY_TRIES`,
+   `VERIFY_WAIT`).
+6. **Tag, push, PyPI.** It creates the annotated tag `vX.Y.Z`, runs
+   `git push origin main vX.Y.Z` (every mirror), uploads the same two
+   files to PyPI and installs `pyvark==X.Y.Z` from PyPI the same way.
+7. **Summary.** Tag, commit, mirrors and the PyPI URL.
 
-# 4. Clean and build
+The order is deliberate. A metadata problem shows up on TestPyPI, before
+any tag exists. The tag is pushed before the PyPI upload, so every version
+on PyPI has a tag on the mirrors.
+
+`make ship-dry` (or `make ship DRY=1`) runs steps 1 to 4 and prints what it
+would upload, tag and push. A missing token or an `(unreleased)` heading
+does not stop the dry run; it is listed at the end, and the dry run then
+exits with status 1.
+
+### When a ship stops halfway
+
+- **Before step 5.** Nothing has left the machine. Fix the cause and run
+  `make ship` again.
+- **At step 5.** Nothing is tagged. TestPyPI keeps whatever it received
+  and, like PyPI, never accepts the same file name twice. A rerun with the
+  same version skips the upload and installs the copy already on TestPyPI.
+  If the package itself needs a change, `make bump LEVEL=patch` and ship
+  the next version.
+- **The push in step 6 fails.** The tag exists here. Fix the remote, run
+  `git push origin main vX.Y.Z`, then `make publish`.
+- **The PyPI upload in step 6 fails** (a wrong token, the network). The
+  tag is pushed. Fix the cause and run `make publish`: it checks that HEAD
+  is at the tag and the tag is on origin, uploads the files still in
+  `dist/` (the ones TestPyPI got) unless PyPI already has the version, and
+  installs from PyPI.
+
+### Why the install check is a script and not `uv run --with`
+
+`uv run --with pyvark==X.Y.Z --index-url https://test.pypi.org/simple/
+--extra-index-url https://pypi.org/simple/` does not test TestPyPI. uv
+gives the extra index priority, finds `pyvark` on PyPI (older versions
+exist there) and never looks at TestPyPI. Making TestPyPI the main index
+instead would let it serve `requests` too, and TestPyPI holds junk
+uploads of common names. So `scripts/release.sh verify testpypi` writes a
+small PEP 723 script that pins `pyvark` alone to the index under test
+(`explicit = true`), takes everything else from PyPI, and runs it with
+`uv run --no-project --no-config --python 3.11`. The check also fails when
+`vark` is imported from the checkout instead of the installed wheel.
+
+## Manual fallback
+
+The same steps by hand, for when `make ship` cannot be used. Keep the
+order.
+
+```bash
+# 1. main is what you want to publish, and it is pushed
+git checkout main && git pull origin main
+git status                       # clean
+git tag -l vX.Y.Z                # empty
+
+# 2. version X.Y.Z in pyproject.toml, vark/__init__.py, vark/client.py and
+#    uv.lock, CHANGELOG heading with the date, committed and pushed
+
+# 3. tests
+uv run --locked --extra dev python -m pytest -q
+
+# 4. clean, build, check
 rm -rf build/ dist/ pyvark.egg-info/
-uv build       # or `python -m build` if you don't have uv
-
-# 5. Sanity-check the artifacts
+uv build --no-sources
 ls -la dist/                                          # wheel + sdist
-unzip -l dist/pyvark-X.Y.Z-py3-none-any.whl           # wheel contents
-tar -tzf dist/pyvark-X.Y.Z.tar.gz                     # sdist contents
 unzip -p dist/pyvark-X.Y.Z-py3-none-any.whl \
         pyvark-X.Y.Z.dist-info/METADATA | head -40   # what PyPI will display
+unzip -p dist/pyvark-X.Y.Z-py3-none-any.whl \
+        pyvark-X.Y.Z.dist-info/top_level.txt         # must say vark
+uvx --from twine==7.0.0 twine check --strict dist/*
 
-# 6. Upload to TestPyPI first (catches metadata bugs before they're permanent)
-uvx twine upload --repository testpypi dist/*
+# 5. TestPyPI first, then check the install from it
+uvx --from twine==7.0.0 twine upload --repository testpypi dist/*
+scripts/release.sh verify testpypi
 
-# 7. Verify the test upload (the `python -c` runs INSIDE the uv-managed env;
-#    `uv run -c …` does NOT work — `-c` is python's flag, not uv's)
-uv run --quiet --index-url https://test.pypi.org/simple/ \
-       --extra-index-url https://pypi.org/simple/ \
-       --with pyvark==X.Y.Z --no-project --python 3.11 \
-       python -c "from vark import AnthiveClient; print(AnthiveClient.API_TARGET)"
+# 6. tag, push, PyPI, check the install from PyPI
+git tag -a vX.Y.Z -m "release X.Y.Z"
+git push origin main vX.Y.Z
+uvx --from twine==7.0.0 twine upload --repository pypi dist/*
+scripts/release.sh verify pypi
+```
 
-# 8. Upload to real PyPI
-uvx twine upload dist/*
+`scripts/release.sh verify` reads the version from `pyproject.toml`. The
+plain check against PyPI, once the release is there, is:
 
-# 9. Verify from clean machine
+```bash
 uv run --quiet --with pyvark==X.Y.Z --no-project --python 3.11 \
        python -c "from vark import AnthiveClient; print(AnthiveClient.API_TARGET)"
 ```
 
+(The `python -c` runs inside the uv environment; `uv run -c ...` does not
+work, since `-c` is a Python flag and not a uv one.)
+
 ## Versioning
 
-- Major releases (X.0.0) — breaking API changes to `AnthiveClient`'s public surface.
-- Minor (0.X.0) — new endpoints / new kwargs / new return fields without breaking existing code.
-- Patch (0.0.X) — bug fixes, doc fixes, dependency bumps.
+- Major releases (X.0.0) break `AnthiveClient`'s public surface.
+- Minor releases (0.X.0) add endpoints, keyword arguments or return fields
+  without breaking existing code.
+- Patch releases (0.0.X) fix bugs or docs, or bump dependencies.
 
-`API_TARGET` (the anthive REST API version this release was last verified against) is informational, not a hard requirement — pyvark continues to work against newer / slightly older anthive servers, it just may not surface their newest knobs.
+`make bump LEVEL=patch|minor|major` writes the next version into
+`pyproject.toml`, `vark/__init__.py`, `vark/client.py` and `uv.lock`
+(which records the project's own version, so `uv run --locked` fails
+without it), adds a `## X.Y.Z (unreleased)` heading to `CHANGELOG.md`,
+and commits those five files without pushing. `make show-version` prints the current and the next
+version.
+
+`API_TARGET` (the anthive REST API version this release was last verified
+against) is informational, not a hard requirement. pyvark keeps working
+against newer and slightly older anthive servers; it just may not surface
+their newest options.
 
 ## PyPI name vs import name
 
@@ -116,17 +246,26 @@ uv run --quiet --with pyvark==X.Y.Z --no-project --python 3.11 \
 
 ```toml
 [project]
-name = "pyvark"          # the PyPI distribution name → `pip install pyvark`
+name = "pyvark"          # the PyPI distribution name, `pip install pyvark`
 
 [tool.setuptools]
-packages = ["vark"]      # the Python package name → `from vark import ...`
+packages = ["vark"]      # the Python package name, `from vark import ...`
 ```
 
-This is intentional — the Go `vark` CLI also lives at `codeberg.org/mfiers/vark`, so disambiguating on PyPI by prefixing `py` avoids cross-tooling confusion. Once installed, the Python idiom (`from vark import ...`) wins.
+This is intentional. The Go `vark` CLI also lives at
+`codeberg.org/mfiers/vark`, so the `py` prefix on PyPI avoids confusion
+between the two tools. Once installed, the Python idiom
+(`from vark import ...`) wins.
 
 ## Common pitfalls
 
-- **README image paths must be absolute URLs** for PyPI to render them. The logo at the top of `README.md` uses `https://codeberg.org/mfiers/pyvark/raw/branch/main/doc/logo.png` so it renders on both Codeberg and PyPI.
-- **PyPI does not allow re-uploading the same version.** If you push 0.1.0 and notice a bug, bump to 0.1.1 — don't try to overwrite.
-- **`twine check dist/*`** catches the most common metadata errors before upload. Run it if you're nervous.
-- The wheel's `top_level.txt` should contain `vark` (verified during build); if it ever drifts to `pyvark`, `from vark import …` breaks. Worth checking `unzip -p dist/*.whl pyvark-*.dist-info/top_level.txt` after build.
+- **README image paths must be absolute URLs** for PyPI to render them. The
+  logo at the top of `README.md` uses
+  `https://codeberg.org/mfiers/pyvark/raw/branch/main/doc/logo.png` so it
+  renders on both Codeberg and PyPI.
+- **PyPI does not allow re-uploading the same version.** If 0.1.0 is out
+  and has a bug, release 0.1.1. The same holds for TestPyPI.
+- **A version can be skipped.** 0.8.0 to 0.11.0, 0.12.1 and 0.13.0 never
+  reached PyPI; that is fine, the next release simply has a higher number.
+- The wheel's `top_level.txt` must contain `vark`. If it ever drifts to
+  `pyvark`, `from vark import ...` breaks. `make build` checks it.

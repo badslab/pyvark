@@ -134,6 +134,7 @@ def test_api_target_is_2_41():
 def test_version_matches_pyproject():
     pyproject = (Path(__file__).resolve().parent.parent / 'pyproject.toml').read_text()
     assert f'version = "{vark.__version__}"' in pyproject
+    assert vark.client.__version__ == vark.__version__
 
 
 # ── library reads ───────────────────────────────────────────────────────
