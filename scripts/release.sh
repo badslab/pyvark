@@ -7,7 +7,8 @@
 #
 #   ship          the whole release, in the order below
 #   preflight     step 1 alone (tree, branch, sync, tag, versions, PyPI)
-#   credentials   step 2 alone, shows whether the TestPyPI and PyPI tokens exist
+#   credentials   step 2 alone, shows whether the TestPyPI and PyPI tokens
+#                 exist; only the PyPI one is required unless TESTPYPI=1
 #   test          step 3 alone, the offline test suite
 #   build         step 4 alone, clean build and artifact checks
 #   publish       finishes a ship that tagged and pushed but did not get the
@@ -22,14 +23,16 @@
 #      of sync with origin/main, version strings that disagree, or a version
 #      PyPI already has. An existing tag vX.Y.Z (local, on origin or both)
 #      is refused too, unless the release can be resumed (see below).
-#   2. Credentials. A token for TestPyPI and one for PyPI must be present.
-#      Only presence is shown, never a value.
+#   2. Credentials. A token for PyPI must be present, and with TESTPYPI=1
+#      one for TestPyPI as well. Only presence is shown, never a value.
 #   3. Tests.
 #   4. Build. Clean build/, dist/ and *.egg-info, uv build, twine check; the
 #      wheel and the sdist must carry the expected version.
-#   5. Upload to TestPyPI and install from it. A metadata error stops the
-#      release here, before any tag exists. When TestPyPI already has the
-#      version (an earlier attempt), only the install is checked.
+#   5. Only with TESTPYPI=1: upload to TestPyPI and install from it. A
+#      metadata error stops the release here, before any tag exists. When
+#      TestPyPI already has the version (an earlier attempt), only the
+#      install is checked. Without TESTPYPI=1 (the default) this step is
+#      skipped with a note.
 #   6. Tag vX.Y.Z, push main and the tag (origin pushes to every mirror),
 #      upload to PyPI and install from it. The tag goes out before the PyPI
 #      upload so that every PyPI release has a tag; if the PyPI upload then
@@ -45,9 +48,9 @@
 #   - that commit is HEAD, or an ancestor of HEAD where every file changed
 #     since the tag (git diff --name-only TAG HEAD) is release tooling
 #     (resume_allowlist below) and the version files are unchanged.
-# A resumed ship runs steps 1 to 5 as usual, but step 4 builds from the
-# tagged commit (git archive into a temporary directory) so that the
-# uploaded files match the tag exactly. Step 6 creates no tag; it pushes
+# A resumed ship runs steps 1 to 5 as usual (step 5 only with TESTPYPI=1),
+# but step 4 builds from the tagged commit (git archive into a temporary
+# directory) so that the uploaded files match the tag exactly. Step 6 creates no tag; it pushes
 # main, plus the tag when it exists here, and uploads to PyPI. A tag on any
 # other commit, or other changes since the tag, still means 'make bump'.
 #
@@ -57,6 +60,8 @@
 #
 # Environment:
 #   DRY=1               dry run (see above)
+#   TESTPYPI=1          use TestPyPI: require its token and run step 5.
+#                       Off by default; `make ship TESTPYPI=1` passes it on.
 #   TESTPYPI_TOKEN      TestPyPI API token, instead of ~/.pypirc [testpypi]
 #   PYPI_TOKEN          PyPI API token, instead of ~/.pypirc [pypi];
 #                       UV_PUBLISH_TOKEN is used when PYPI_TOKEN is unset
@@ -77,6 +82,8 @@ verify_tries="${VERIFY_TRIES:-6}"
 verify_wait="${VERIFY_WAIT:-30}"
 verify_python="${VERIFY_PYTHON:-3.11}"
 dry_run="${DRY:-0}"
+use_testpypi="${TESTPYPI:-0}"
+[ "$use_testpypi" = 1 ] || use_testpypi=0
 testpypi_simple=https://test.pypi.org/simple/
 pypi_simple=https://pypi.org/simple/
 version_files=(pyproject.toml vark/__init__.py vark/client.py uv.lock)
@@ -282,11 +289,17 @@ check_existing_tag() {
 
 # ---------------------------------------------------------------------------
 # Step 2. Prints which sources hold a token, never a token.
+# credentials [show]: with TESTPYPI=1 both tokens are required. Without it
+# only the PyPI token is; TestPyPI is left out, or with "show" (make
+# check-credentials) listed without failing.
 # ---------------------------------------------------------------------------
 credentials() {
+    local testpypi_mode=off
+    if [ "$use_testpypi" = 1 ]; then testpypi_mode=required
+    elif [ "${1:-}" = show ]; then testpypi_mode=show; fi
     say "step 2: PyPI credentials (presence only)"
     local report status=0
-    report=$(python3 - <<'PYEOF'
+    report=$(python3 - "$testpypi_mode" <<'PYEOF'
 import configparser
 import os
 import stat
@@ -325,6 +338,7 @@ def present(flag: bool) -> str:
     return "present" if flag else "absent"
 
 
+testpypi_mode = sys.argv[1]  # required, show or off
 failed = False
 if os.environ.get("TWINE_PASSWORD") or os.environ.get("TWINE_USERNAME"):
     print("FAIL TWINE_PASSWORD or TWINE_USERNAME is set. twine would use it for "
@@ -338,6 +352,13 @@ stages = [
 ]
 print(f"  ~/.pypirc {'present' if pypirc_exists else 'absent'}")
 for label, section, env_names in stages:
+    required = section != "testpypi" or testpypi_mode == "required"
+    if section == "testpypi" and testpypi_mode == "off":
+        print("  -- TestPyPI is off, its token is not checked (TESTPYPI=1 turns it on)")
+        continue
+    # A problem with an optional token is shown, but does not fail.
+    problem = "FAIL" if required else "  --"
+    off_note = "" if required else " (TestPyPI is off, so this does not matter unless TESTPYPI=1)"
     env_hits = [name for name in env_names if os.environ.get(name)]
     in_pypirc = pypirc_token(section)
     if not in_pypirc and parser.has_section(section) and listed_servers is not None \
@@ -348,23 +369,27 @@ for label, section, env_names in stages:
     parts += [f"{name} {present(bool(os.environ.get(name)))}" for name in env_names]
     source = env_hits[0] if env_hits else (f"~/.pypirc [{section}]" if in_pypirc else None)
     if source is None:
-        print(f"FAIL {label}: no token ({', '.join(parts)})")
-        failed = True
+        print(f"{problem} {label}: no token ({', '.join(parts)}){off_note}")
+        failed = failed or required
         continue
     token = os.environ[env_hits[0]] if env_hits else parser.get(section, "password").strip()
     well_formed = token.startswith("pypi-") and not any(char.isspace() for char in token)
     if well_formed:
         print(f"  ok {label}: token from {source}, starts with pypi- ({', '.join(parts)})")
     else:
-        print(f"FAIL {label}: token from {source} does not start with pypi- or holds "
-              f"spaces, e.g. a comment after it ({', '.join(parts)})")
-        failed = True
+        print(f"{problem} {label}: token from {source} does not start with pypi- or holds "
+              f"spaces, e.g. a comment after it ({', '.join(parts)}){off_note}")
+        failed = failed or required
 sys.exit(1 if failed else 0)
 PYEOF
 ) || status=$?
     printf '%s\n' "$report" | sed 's/^/    /'
     if [ "$status" != 0 ]; then
-        block_or_defer "the TestPyPI and PyPI credentials are not usable (see above and RELEASING.md)"
+        if [ "$use_testpypi" = 1 ]; then
+            block_or_defer "the TestPyPI and PyPI credentials are not usable (see above and RELEASING.md)"
+        else
+            block_or_defer "the PyPI credentials are not usable (see above and RELEASING.md)"
+        fi
     fi
     note "PyPI cannot check an upload token without an upload; a wrong token shows up at the upload itself"
 }
@@ -545,10 +570,14 @@ dry_summary() {
     if [ "$resume" = 1 ]; then
         note "RESUME the already-tagged release $tag (on ${tag_commit:0:7}); the files above were built from the tag"
     fi
-    case "$(release_status test.pypi.org)" in
-        200) note "TestPyPI already has $version: skip the TestPyPI upload and only install $package_name==$version from TestPyPI" ;;
-        *)   note "upload $wheel_file and $sdist_file to TestPyPI and install $package_name==$version from it" ;;
-    esac
+    if [ "$use_testpypi" = 1 ]; then
+        case "$(release_status test.pypi.org)" in
+            200) note "TestPyPI already has $version: skip the TestPyPI upload and only install $package_name==$version from TestPyPI" ;;
+            *)   note "upload $wheel_file and $sdist_file to TestPyPI and install $package_name==$version from it" ;;
+        esac
+    else
+        note "skip TestPyPI (off; TESTPYPI=1 turns it on)"
+    fi
     if [ "$resume" = 1 ]; then
         note "create no tag ($tag exists)"
         note "$(push_command) (push URLs: $push_urls)"
@@ -593,15 +622,19 @@ ship() {
         return 0
     fi
 
-    say "step 5: TestPyPI"
-    local not_yet="nothing is tagged"
-    if [ "$resume" = 1 ]; then not_yet="nothing went to PyPI"; fi
-    if [ "$(release_status test.pypi.org)" = 200 ]; then
-        note "TestPyPI already has $version (an earlier attempt); no upload, only the install check of that copy"
+    if [ "$use_testpypi" = 1 ]; then
+        say "step 5: TestPyPI"
+        local not_yet="nothing is tagged"
+        if [ "$resume" = 1 ]; then not_yet="nothing went to PyPI"; fi
+        if [ "$(release_status test.pypi.org)" = 200 ]; then
+            note "TestPyPI already has $version (an earlier attempt); no upload, only the install check of that copy"
+        else
+            upload testpypi || die "TestPyPI upload failed; $not_yet"
+        fi
+        verify testpypi || die "$package_name $version does not install from TestPyPI; $not_yet. TestPyPI keeps the upload, so a fix needs 'make bump'"
     else
-        upload testpypi || die "TestPyPI upload failed; $not_yet"
+        say "step 5: TestPyPI skipped, it is off (make ship TESTPYPI=1 turns it on)"
     fi
-    verify testpypi || die "$package_name $version does not install from TestPyPI; $not_yet. TestPyPI keeps the upload, so a fix needs 'make bump'"
 
     if [ "$resume" = 1 ]; then
         say "step 6: push, PyPI (resuming $tag, no new tag)"
@@ -655,7 +688,7 @@ publish() {
         200) note "PyPI already has $version; only checking the install" ;;
         404)
             if [ -f "$wheel_file" ] && [ -f "$sdist_file" ]; then
-                note "uploading the files in dist/ (the ones TestPyPI got)"
+                note "uploading the files in dist/ (the ones make ship built)"
                 check_dist
             else
                 [ -z "$(git status --porcelain)" ] || die "dist/ is gone and the tree is dirty"
@@ -723,12 +756,12 @@ command="${1:-}"
 case "$command" in
     ship)        ship ;;
     preflight)   preflight ;;
-    credentials) dry_run=0; credentials; note "credentials ok" ;;
+    credentials) dry_run=0; credentials show; note "credentials ok" ;;
     test)        run_tests ;;
     build)       build ;;
     publish)     publish ;;
     verify)      verify "${2:?verify needs testpypi or pypi}" ;;
     bump)        bump "${2:-patch}" ;;
     version)     echo "$version" ;;
-    *) sed -n '3,19p' "$0" >&2; exit 2 ;;
+    *) sed -n '3,20p' "$0" >&2; exit 2 ;;
 esac
