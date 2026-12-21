@@ -58,7 +58,7 @@ from .exceptions import (AnthiveWarmingUpError, DatasetsSkippedWarning,
 _LOG = logging.getLogger('vark')
 
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 __all__ = ["AnthiveClient", "VarkConfigError"]
 
 

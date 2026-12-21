@@ -3,6 +3,8 @@
 Versioned record of the Python client. The targeted REST API version is
 recorded in `vark.AnthiveClient.API_TARGET`.
 
+## 0.16.0 (unreleased)
+
 ## 0.15.0 (2026-12-20)
 
 Follows anthive REST API 2.54.0 (released 2026-12-20; access tier, PI and
