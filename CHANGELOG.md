@@ -5,6 +5,23 @@ recorded in `vark.AnthiveClient.API_TARGET`.
 
 ## 0.16.0 (unreleased)
 
+Follows anthive REST API 2.55.0, which drops datasets copied from another
+site.
+
+### Deprecated
+
+- `CopiedDataset`: never raised by servers 2.55+. A 2.54.x server can
+  still answer a write with 409 `copied_dataset`, so the class and the
+  409 branch of `raise_for_bucket_answer` stay; nothing raises it
+  against a current server.
+
+### Documented
+
+- `get_databases` and `search` no longer describe `served_from` or
+  `data_location`; servers 2.55+ do not send them. The README section
+  "Access tier and named buckets" is now "Access tier and unavailable
+  datasets", and the compatibility table has a 0.16.x row for 2.55.
+
 ## 0.15.0 (2026-12-20)
 
 Follows anthive REST API 2.54.0 (released 2026-12-20; access tier, PI and

@@ -218,7 +218,7 @@ def test_unavailable_without_message_has_default_text():
         raise_for_bucket_answer(response)
 
 
-# ── 409 copied_dataset ──────────────────────────────────────────────────
+# ── 409 copied_dataset (2.54.x only; deprecated, never sent by 2.55+) ──
 
 
 def test_409_copied_dataset_names_the_owner_site(http, client):
@@ -256,6 +256,19 @@ def test_other_answers_are_left_alone(status, body):
 
 def test_409_with_text_body_is_left_alone():
     raise_for_bucket_answer(make_response(409, content=b'conflict'))
+
+
+@pytest.mark.parametrize('status', [409, 503])
+def test_2_55_deposit_refusal_body_is_left_alone(status):
+    # 2.55+ refuses a deposit against a leftover copy with a status body,
+    # not the 409 ``code`` answer of 2.54.x: no CopiedDataset.
+    raise_for_bucket_answer(make_response(status, {
+        'status': 'copied_dataset', 'message': 'V25/SAL is a copy'}))
+
+
+def test_copied_dataset_is_marked_deprecated():
+    doc = ' '.join(CopiedDataset.__doc__.split()).lower()
+    assert 'deprecated' in doc and 'never raised by servers 2.55+' in doc
 
 
 # ── skipped_unavailable ─────────────────────────────────────────────────

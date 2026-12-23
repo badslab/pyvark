@@ -13,9 +13,10 @@ handle have subclasses of :class:`DatasetDepositError`
 :class:`DepositHeldError`). The dataset journal (REST API 2.49.0+) has
 its own family under :class:`JournalError`.
 
-Named buckets (REST API 2.54.0+) add :class:`DatasetUnavailable` (503, the
-data cannot be read now), :class:`CopiedDataset` (409, a write to a
-dataset copied from another site) and :class:`DatasetsSkippedWarning`.
+REST API 2.54.0+ adds :class:`DatasetUnavailable` (503, the data cannot be
+read now) and :class:`DatasetsSkippedWarning`. :class:`CopiedDataset` (409,
+a write to a dataset copied from another site) is deprecated: servers 2.55+
+never raise it, because they no longer serve copies.
 """
 
 from __future__ import annotations
@@ -105,9 +106,14 @@ class DatasetUnavailable(AnthiveAPIError):
 
 
 class CopiedDataset(AnthiveAPIError):
-    """409 ``copied_dataset`` (REST API 2.54.0+): a write route was
+    """409 ``copied_dataset`` (REST API 2.54.x only): a write route was
     called on a dataset that this site copied from another site. Its data
     belong to the owner, change them there.
+
+    .. deprecated:: 0.16.0
+        Never raised by servers 2.55+, which no longer serve datasets
+        copied from another site. Kept because it is public API; a
+        2.54.x server can still answer with it.
 
     Attributes:
         site: The owner site, from the answer's ``site`` field, else
@@ -144,7 +150,12 @@ class DatasetsSkippedWarning(UserWarning):
 def raise_for_bucket_answer(response: requests.Response) -> None:
     """Raise :class:`DatasetUnavailable` for a 503 ``unavailable`` answer
     and :class:`CopiedDataset` for a 409 ``copied_dataset`` answer; any
-    other response is left alone (the caller's own mapping applies)."""
+    other response is left alone (the caller's own mapping applies).
+
+    Servers 2.55+ never send the 409 ``copied_dataset`` answer to a route
+    (a deposit against a leftover copy gets a refusal body
+    ``{"status": "copied_dataset", ...}`` without ``code``, which this
+    function leaves alone), so the 409 branch only matters for 2.54.x."""
     if response.status_code not in (409, 503):
         return
     try:

@@ -755,17 +755,17 @@ class AnthiveClient:
                       ) -> Union[List[Dict], Any]:
         """``GET /databases``. List every available dataset.
 
-        Access tier and named buckets (REST API 2.54.0+). Every row
-        carries ``access_tier`` (``'public'``, ``'internal'`` or
+        Access tier and unavailable datasets (REST API 2.54.0+). Every
+        row carries ``access_tier`` (``'public'``, ``'internal'`` or
         ``'private'``, derived from ``access`` and ``agreement``; the
-        PI is the ``owner`` field). A dataset this site copied from
-        another site adds ``served_from`` (``{'site': <owner site>}``;
-        absent for own datasets). ``available`` is ``False`` when its
-        data cannot be read now, with ``unavailable_reason``
+        PI is the ``owner`` field). ``available`` is ``False`` when a
+        dataset's data cannot be read now, with ``unavailable_reason``
         (``'missing'``, ``'unreachable'`` or ``'forbidden'``); data calls
-        on it raise :class:`DatasetUnavailable`. Admins also get
-        ``data_location``. All are plain columns in
-        ``format='dataframe'`` (a column appears when any row has it).
+        on it raise :class:`DatasetUnavailable`. Both are plain columns
+        in ``format='dataframe'`` (a column appears when any row has
+        it). Servers 2.54.x also sent ``served_from`` and, for admins,
+        ``data_location`` for datasets copied from another site; 2.55.0
+        dropped those copies and both fields.
 
         Dataset status (REST API 2.53.0+). Every row carries
         ``visibility`` (``'private'`` or ``'public'``, derived from
@@ -1109,9 +1109,11 @@ class AnthiveClient:
                 (needs pandas; empty when the group is ``None``).
 
         REST API 2.54.0+: dataset rows add ``access_tier``, ``owner``
-        and, for copies and unreadable datasets, ``served_from``,
-        ``available`` and ``unavailable_reason``; collection hits add
-        ``access_tiers`` and ``owners``. A dataframe keeps every column.
+        and, for unreadable datasets, ``available`` and
+        ``unavailable_reason``; collection hits add ``access_tiers`` and
+        ``owners``. A dataframe keeps every column. (2.54.x servers also
+        sent ``served_from`` on datasets copied from another site; 2.55.0
+        dropped it.)
 
         Raises:
             ValueError: An unknown ``kind``, an empty ``q``, or

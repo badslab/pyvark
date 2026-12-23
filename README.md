@@ -22,6 +22,7 @@ The package is called `pyvark` on PyPI and is imported as `vark`.
 | 0.13.x | 2.46 and newer; as 0.12.x, plus the dataset journal (`journal_*`, `declare_use`), which needs 2.49.0+ |
 | 0.14.x | 2.46 and newer; as 0.13.x, plus the dataset status filters (`owner=`, `agreement=`, `visibility=`), which need 2.53.0+ |
 | 0.15.x | 2.46 and newer; as 0.14.x, plus `access_tier=` and the named-bucket fields and errors (`DatasetUnavailable`, `CopiedDataset`), which need 2.54.0+ |
+| 0.16.x | 2.46 and newer; as 0.15.x. Servers 2.55.0+ serve no datasets copied from another site, so rows carry no `served_from` or `data_location` and `CopiedDataset` (kept, deprecated) is never raised |
 
 `AnthiveClient.API_TARGET` names the API version a release was checked
 against (0.12.1: 2.47.0, 0.12.2: 2.48.0). On an older server the methods it does not
@@ -222,10 +223,10 @@ discovery automatically (no filesystem in the browser).
   `agreement_class`, `agreement_ref`, `owner` and `data_use`;
   `get_databases` and `get_gene_stats_all` take `owner=`, `agreement=`
   and `visibility=`. See [Dataset status](#dataset-status).
-* Access tier and named buckets (API 2.54.0): `access_tier=` filter,
-  `served_from` / `available` / `unavailable_reason` on dataset rows,
-  `DatasetUnavailable`, `CopiedDataset` and `DatasetsSkippedWarning`.
-  See [Access tier and named buckets](#access-tier-and-named-buckets).
+* Access tier and unavailable datasets (API 2.54.0): `access_tier=`
+  filter, `available` / `unavailable_reason` on dataset rows,
+  `DatasetUnavailable` and `DatasetsSkippedWarning`. See
+  [Access tier and unavailable datasets](#access-tier-and-unavailable-datasets).
 * Catalogue search (API 2.48.0): `search(q, limit=None, kind=None)`
   is the keyword search of the web front page, grouped by kind
   (`datasets`, `collections`, `genes`, `genesets`, `papers`,
@@ -458,10 +459,10 @@ until an admin decides; `get_deposit_vocab()["dataset_status"]` lists
 the known values. pyvark writes no deposit sidecar; `vark datasets
 init` asks for these fields.
 
-## Access tier and named buckets
+## Access tier and unavailable datasets
 
-Anthive 2.54.0 adds a tier to every dataset and lets a site serve
-datasets copied from another site. Older servers keep working; the new
+Anthive 2.54.0 adds a tier to every dataset and marks datasets whose
+data cannot be read right now. Older servers keep working; the new
 fields are simply absent.
 
 ```python
@@ -481,11 +482,12 @@ before 2.54.0 the filter would be ignored, so pyvark raises
 `stats` (admins, plus `n_unavailable`) pass the new fields through, and
 the DataFrame forms keep every column.
 
-Rows of `get_databases` and `get_database_info` can carry
-`served_from` (`{"site": ...}` for a dataset copied from another site,
-absent for your own), `available` (`False` when the data cannot be read
-now), `unavailable_reason` (`missing`, `unreachable` or `forbidden`) and,
-for admins, `data_location`.
+Rows of `get_databases` and `get_database_info` can carry `available`
+(`False` when the data cannot be read now) and `unavailable_reason`
+(`missing`, `unreachable` or `forbidden`). Servers 2.54.x also served
+datasets copied from another site and marked them with `served_from`
+(and, for admins, `data_location`); 2.55.0 dropped those copies and both
+fields.
 
 Exceptions (both subclass `AnthiveAPIError`, a `requests.HTTPError`):
 
@@ -495,9 +497,11 @@ Exceptions (both subclass `AnthiveAPIError`, a `requests.HTTPError`):
   retry it, unlike the 503 `warming_up` answer, because the dataset
   stays unreadable until the server's next catalogue scan. Its
   `get_database_info` still works.
-* `CopiedDataset` is a 409 `copied_dataset` answer to a write route on a
-  dataset copied from another site; `.site` is the owner site (or
-  `None`). Make the change at the owner.
+* `CopiedDataset` is deprecated. A 2.54.x server answered a write route
+  on a dataset copied from another site with a 409 `copied_dataset`;
+  `.site` is the owner site (or `None`). Servers 2.55+ never raise it.
+  The class stays importable so existing `except CopiedDataset` clauses
+  keep working.
 
 A cross-dataset answer (`get_gene_stats_all`, facets, donor variability,
 gene detection and similar) leaves unreadable datasets out and lists
